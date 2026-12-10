@@ -14,7 +14,7 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       lib = pkgs.lib;
-      version = "1.8.0";
+      version = "1.9.0";
       buildCommit = self.shortRev or self.dirtyShortRev or "unknown";
 
       dependencyLines = lib.splitString "\n" (builtins.readFile ./dependencies.lock);
@@ -72,7 +72,7 @@
         name = "colorlisp-${builtins.substring 0 7 colorlispRev}";
         url = "https://github.com/lambda-symbolics/colorlisp.git";
         rev = colorlispRev;
-        hash = "sha256-MtvbDJlQkpIG947+XWfTcmtP6Sq5PALPxMQaubkyz+E=";
+        hash = "sha256-qLznQ/DEKt+HufP4wGSTwaH8bMEqgHoiE8V3NtNp5VI=";
         leaveDotGit = true;
       };
 
