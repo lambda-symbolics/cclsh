@@ -114,31 +114,40 @@ pipeline job and inherits that stage's prepared standard descriptors.")
   (setf *jobs* (delete job *jobs*))
   (values))
 
-(defun jobs--ordered ()
-  "Jobs ordered as the current and previous marks see them: stopped
-   jobs before the rest, most recently touched first."
-  (sort (copy-list *jobs*)
-        (lambda (first-job second-job)
-          (let ((first-stopped  (eq (job-status first-job) ':stopped))
-                (second-stopped (eq (job-status second-job) ':stopped)))
-            (if (eq first-stopped second-stopped)
-                (> (job-touched first-job) (job-touched second-job))
-                first-stopped)))))
+(defun job--more-current-p (first-job second-job)
+  (let ((first-stopped (eq (job-status first-job) ':stopped))
+        (second-stopped (eq (job-status second-job) ':stopped)))
+    (if (eq first-stopped second-stopped)
+        (> (job-touched first-job) (job-touched second-job))
+        first-stopped)))
+
+(defun jobs--top-two (&optional predicate)
+  "Return the current and previous jobs as two values. Stopped jobs rank
+before other jobs. If PREDICATE is given, consider only matching jobs."
+  (let (current previous)
+    (dolist (job *jobs*)
+      (when (or (null predicate) (funcall predicate job))
+        (cond ((or (null current) (job--more-current-p job current))
+               (setf previous current
+                     current job))
+              ((or (null previous) (job--more-current-p job previous))
+               (setf previous job)))))
+    (values current previous)))
 
 (defun job-current ()
   "The current job, the one % and fg and bg without arguments mean."
-  (first (jobs--ordered)))
+  (nth-value 0 (jobs--top-two)))
+
+(defun job--mark (job current previous)
+  (cond ((eq job current) "+")
+        ((eq job previous) "-")
+        (t " ")))
 
 (defun job-mark (job)
   "The + mark of the current job, the - mark of the previous one, or
    a space."
-  (let ((ordered (jobs--ordered)))
-    (cond ((eq job (first ordered))
-           "+")
-          ((eq job (second ordered))
-           "-")
-          (t
-           " "))))
+  (multiple-value-bind (current previous) (jobs--top-two)
+    (job--mark job current previous)))
 
 
 ;;; Job status
@@ -327,29 +336,38 @@ pipeline job and inherits that stage's prepared standard descriptors.")
              (t
               "Done"))))))
 
-(defun job-print (job stream &key show-pid)
+(defun job-print (job stream &key show-pid (mark (job-mark job)))
   "Print the job table line of JOB to STREAM: id, mark, status and
    command, preceded by its stored process group id under SHOW-PID.
    Running jobs display with the trailing & they run under."
   (format stream "[~d]~a  ~@[~d ~]~24a~a~@[ &~]~%"
           (job-id job)
-          (job-mark job)
+          mark
           (and show-pid (job-process-group job))
           (job--status-text job)
           (job-command job)
           (eq (job-status job) ':running))
   (values))
 
+(defun jobs--report (stream &key changes-only show-pid)
+  "Print job rows in ID order, then unregister finished jobs."
+  (let ((jobs (reverse *jobs*)))
+    (dolist (job jobs)
+      (job-refresh job))
+    (multiple-value-bind (current previous) (jobs--top-two)
+      (dolist (job jobs)
+        (let ((status (job-status job)))
+          (unless (and changes-only (eq status (job-reported job)))
+            (setf (job-reported job) status)
+            (job-print job stream :show-pid show-pid
+                       :mark (job--mark job current previous))))))
+    (setf *jobs* (delete ':done *jobs* :key #'job-status)))
+  (values))
+
 (defun jobs-notify ()
   "Report jobs whose status changed since the last report and drop
-   finished jobs from the table. Runs before each interactive prompt."
-  (dolist (job (sort (copy-list *jobs*) #'< :key #'job-id))
-    (let ((status (job-refresh job)))
-      (unless (eq status (job-reported job))
-        (setf (job-reported job) status)
-        (job-print job *error-output*))
-      (when (eq status ':done)
-        (job-unregister job))))
+   finished jobs from the table."
+  (jobs--report *error-output* :changes-only t)
   (force-output *error-output*)
   (values))
 
@@ -781,7 +799,7 @@ pipeline job and inherits that stage's prepared standard descriptors.")
                (string= text "%%"))
            (job-current))
           ((string= text "%-")
-           (second (jobs--ordered)))
+           (nth-value 1 (jobs--top-two)))
           (t
            (let ((bare (if (and (plusp (length text))
                                 (char= (char text 0) #\%))
@@ -791,12 +809,12 @@ pipeline job and inherits that stage's prepared standard descriptors.")
                  (parse-integer bare :junk-allowed t)
                (if (and id (= end (length bare)))
                    (find id *jobs* :key #'job-id)
-                   (find-if (lambda (job)
-                              (let ((command (job-command job)))
-                                (and (<= (length bare) (length command))
-                                     (string= bare command
-                                              :end2 (length bare)))))
-                            (jobs--ordered)))))))))
+                   (nth-value 0
+                     (jobs--top-two
+                      (lambda (job)
+                        (let ((command (job-command job)))
+                          (and (<= (length bare) (length command))
+                               (string= bare command :end2 (length bare))))))))))))))
 
 (defun job-find-substring (spec)
   "Find the job named by SPEC, falling back to a command substring.
@@ -809,9 +827,9 @@ Standard job selectors and command prefixes retain JOB-FIND precedence."
                               (subseq text 1)
                               text)))
           (and (plusp (length substring))
-               (find-if (lambda (job)
-                          (search substring (job-command job)))
-                        (jobs--ordered)))))))
+               (nth-value 0
+                 (jobs--top-two
+                  (lambda (job) (search substring (job-command job))))))))))
 
 (defun job--complain (builtin spec)
   "Report a job lookup failure for BUILTIN and return its exit status."
@@ -843,12 +861,7 @@ Standard job selectors and command prefixes retain JOB-FIND precedence."
                                   ':red))
            1)
           (t
-           (dolist (job (sort (copy-list *jobs*) #'< :key #'job-id))
-             (let ((status (job-refresh job)))
-               (job-print job *standard-output* :show-pid show-pid)
-               (setf (job-reported job) status)
-               (when (eq status ':done)
-                 (job-unregister job))))
+           (jobs--report *standard-output* :show-pid show-pid)
            0))))
 
 (defcommand disown (&optional spec)

@@ -32,6 +32,15 @@
     (write-string contents stream))
   path)
 
+(defun check-completion (line &optional (cursor (length line)))
+  "Return the values of COMPLETE-LINE for LINE in the interactive user package."
+  (let ((*package* (find-package '#:cclsh-user)))
+    (multiple-value-list (cclsh::complete-line line cursor))))
+
+(defun check-completion-candidate-p (candidate result)
+  "Return true if CANDIDATE appears in completion RESULT."
+  (not (null (member candidate (second result) :test #'string=))))
+
 (defun check-edit-fixture (value)
   "Source-note fixture for the EDIT command checks."
   (+ value 1))
@@ -361,13 +370,18 @@
                ("release" tag check-declared-command))
              *check-declared-command-call*)
 (check-equal "dynamic choices receive argument and stable context"
-             '(format check-declared-command "json")
+             '(format check-declared-command "json" ("src" "--count=3" "-vd")
+               (count verbose dry-run) 1)
              (let ((argument (first *check-declared-choice-context*))
                    (context  (second *check-declared-choice-context*)))
                (list (cclsh:command-argument-name argument)
                      (cclsh:command-name
                       (cclsh:command-completion-context-command context))
-                     (cclsh:command-completion-context-prefix context))))
+                     (cclsh:command-completion-context-prefix context)
+                     (cclsh:command-completion-context-words context)
+                     (mapcar #'cclsh:command-argument-name
+                             (cclsh:command-completion-context-used-options context))
+                     (cclsh:command-completion-context-positional-index context))))
 
 (let ((output (make-string-output-stream)))
   (let ((*standard-output* output))
@@ -449,6 +463,12 @@
 (check-equal "option terminator values reach repeating positional"
              '(1 -2)
              *check-declared-rest-call*)
+
+(let ((words (loop for index from 1 to 1000 collect (write-to-string index))))
+  (cclsh::command-execute-builtin check-declared-rest words)
+  (check-equal "repeating positionals preserve order across a long invocation"
+               (loop for index from 1 to 1000 collect index)
+               *check-declared-rest-call*))
 
 (let ((*package* (find-package '#:cclsh-user)))
   (check-equal "path, package and command semantic values convert"
@@ -902,6 +922,17 @@
 
 ;;;; -- Lisp glob arguments --
 
+(dolist (test '(("****************z" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" nil)
+                ("*a\\*?z" "aa*Qz" t)
+                ("*a\\*?z" "aaaQz" nil)
+                (".*" ".hidden" t)
+                ("\\.*" ".hidden" nil)
+                ("*" ".hidden" nil)
+                ("*\\" "abc\\" nil)))
+  (destructuring-bind (pattern name expected) test
+    (check-equal (format nil "glob ~s against ~s" pattern name)
+                 expected (cclsh::glob-match-p pattern name))))
+
 (let* ((root
          (format nil "/tmp/cclsh-check-glob-~d/"
                  (ccl:external-call "getpid" :int)))
@@ -1161,7 +1192,42 @@
               (cclsh:capture (check-run-program "./cclsh-check-proxy"))
             (check-equal "relative command executes with the symlink invocation name"
                          relative text)
-            (check-equal "relative symlinked command succeeds" 0 status))))
+           (check-equal "relative symlinked command succeeds" 0 status)))
+       (let* ((bin (merge-pathnames "bin/" root))
+              (shadow (merge-pathnames "cclsh-check-proxy" bin))
+              (non-executable (merge-pathnames "cclsh-check-noexec" bin))
+              (local (merge-pathnames "cclsh-check-local" bin)))
+         (check-write-utf8-file (namestring shadow) "not executable")
+         (check-write-utf8-file (namestring non-executable) "not executable")
+         (uiop:run-program (list "ln" "-s" "../dispatcher" (namestring local)))
+         (cclsh:setenv "PATH" "bin:")
+         (check-equal "PATH skips a non-executable before an empty component"
+                      proxy (cclsh::path-search "cclsh-check-proxy"))
+         (check-equal "relative PATH finds executables below the working directory"
+                      (namestring local) (cclsh::path-search "cclsh-check-local"))
+         (check-equal "completion skips non-executable files"
+                      nil (check-completion-candidate-p
+                           "cclsh-check-noexec" (check-completion "cclsh-check-noe")))
+         (check-equal "completion resolves an empty PATH component"
+                      t (check-completion-candidate-p
+                         "cclsh-check-proxy" (check-completion "cclsh-check-prox")))
+         (setf (ccl:current-directory) bin)
+         (check-equal "changing directory invalidates the PATH cache"
+                      nil (cclsh::path-search "cclsh-check-proxy"))
+         (check-equal "changing directory invalidates the PATH completion index"
+                      nil (check-completion-candidate-p
+                           "cclsh-check-proxy" (check-completion "cclsh-check-prox")))
+         (delete-file shadow)
+         (uiop:run-program (list "/bin/ln" "-s" "../dispatcher" (namestring shadow)))
+         (check-equal "fresh resolution retries cached misses"
+                      (list ':external (namestring shadow))
+                      (multiple-value-list
+                       (cclsh::command-resolve-fresh "cclsh-check-proxy")))
+         (uiop:run-program (list "/bin/rm" (namestring shadow)))
+         (check-equal "fresh resolution drops deleted executables"
+                      (list ':unknown nil)
+                      (multiple-value-list
+                       (cclsh::command-resolve-fresh "cclsh-check-proxy")))))
     (setf (ccl:current-directory) old-directory)
     (setf *default-pathname-defaults* old-defaults)
     (if old-path
@@ -2030,15 +2096,6 @@
   (declare (ignore arguments))
   0)
 
-(defun check-completion (line &optional (cursor (length line)))
-  "Return COMPLETE-LINE's values for LINE in the interactive user package."
-  (let ((*package* (find-package '#:cclsh-user)))
-    (multiple-value-list (cclsh::complete-line line cursor))))
-
-(defun check-completion-candidate-p (candidate result)
-  "True when CANDIDATE appears in completion RESULT."
-  (not (null (member candidate (second result) :test #'string=))))
-
 (let* ((command "check-completion-declarative")
        (choice-line (format nil "~a f" command))
        (choice-result (check-completion choice-line)))
@@ -2293,6 +2350,11 @@
         (cclsh::job-id other) 11
         (cclsh::job-touched other) 10)
   (let ((cclsh::*jobs* (list current previous other)))
+    (setf (cclsh::job-status previous) ':stopped)
+    (check-equal "a stopped job takes precedence over a more recent running job"
+                 (list previous current)
+                 (list (cclsh::job-find "%+") (cclsh::job-find "%-")))
+    (setf (cclsh::job-status previous) ':running)
     (check-equal "disown accepts a numeric job id"
                  0
                  (cclsh:disown 11))

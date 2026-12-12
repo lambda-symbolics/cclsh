@@ -12,18 +12,19 @@
        (string= prefix string :end2 (length prefix))))
 
 (defun path-command-names ()
-  "Executable names found in PATH as a sorted prefix index.
-   Cached until PATH changes or REHASH clears the cache."
-  (let ((path (or (getenv "PATH") "")))
+  "Return a sorted prefix index of the executable names in PATH."
+  (let* ((path (getenv "PATH"))
+         (source (path--cache-source path)))
     (unless (and *path-command-names*
-                 (equal path *path-command-names-source*))
-      (let ((names (make-hash-table :test #'equal)))
-        (dolist (directory (path-directories))
-          (multiple-value-bind (files subdirectories)
-              (directory-entry-names directory)
-            (declare (ignore subdirectories))
-            (dolist (file files)
-              (setf (gethash file names) t))))
+                 (equal source *path-command-names-source*))
+      (let ((names (make-hash-table :test #'equal))
+            (cwd (and (consp source) (cdr source))))
+        (dolist (directory (path-directories path))
+          (let ((prefix (path--directory-prefix directory cwd)))
+            (dolist (file (directory-entry-names prefix))
+              (unless (gethash file names)
+                (when (path--executable-p (concatenate 'string prefix file))
+                  (setf (gethash file names) t))))))
         (let ((unique (make-array (hash-table-count names)))
               (index 0))
           (maphash (lambda (name present)
@@ -34,7 +35,7 @@
           (setf *path-command-names*
                 (structlisp:make-sorted-string-index
                  :initial-contents unique)))
-        (setf *path-command-names-source* path)))
+        (setf *path-command-names-source* source)))
     *path-command-names*))
 
 (defun shell-command-names ()
@@ -552,29 +553,23 @@ suffix. The fourth value says whether a leading tilde was quoted or escaped."
 
 (defun completion--job-candidates (prefix &optional description)
   "Return current job selectors matching PREFIX with useful descriptions."
-  (let* ((ordered (jobs--ordered))
-         (current (first ordered))
-         (previous (second ordered))
-         (records nil))
-    (labels ((consider (spelling job)
-               (when (and job (string-prefix-p prefix spelling))
-                 (push (make-completion-candidate
-                        :insertion (completion--escape spelling)
-                        :display spelling
-                        :description (or (completion--job-description job)
-                                         description)
-                        :kind ':job)
-                       records))))
-      (consider "%+" current)
-      (consider "%-" previous)
-      (dolist (job (sort (copy-list *jobs*) #'< :key #'job-id))
-        (consider (format nil "%~d" (job-id job)) job)))
-    (setf records
-          (sort (remove-duplicates
-                 records :test #'string=
-                         :key #'completion-candidate-insertion)
-                #'string< :key #'completion-candidate-insertion))
-    (completion--candidate-values records)))
+  (multiple-value-bind (current previous) (jobs--top-two)
+    (let ((records nil))
+      (labels ((consider (spelling job)
+                 (when (and job (string-prefix-p prefix spelling))
+                   (push (make-completion-candidate
+                          :insertion (completion--escape spelling)
+                          :display spelling
+                          :description (or (completion--job-description job)
+                                           description)
+                          :kind ':job)
+                         records))))
+        (consider "%+" current)
+        (consider "%-" previous)
+        (dolist (job *jobs*)
+          (consider (format nil "%~d" (job-id job)) job)))
+      (completion--candidate-values
+       (sort records #'string< :key #'completion-candidate-insertion)))))
 
 (defun completion--provider-values
     (values descriptions prefix kind &optional fallback-description)

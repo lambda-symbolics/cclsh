@@ -118,34 +118,39 @@
   "Match NAME against PATTERN with * and ? wildcards. A backslash in
    PATTERN escapes the next character. Hidden names only match when the
    pattern itself starts with a literal dot."
-  (if (and (plusp (length name))
-           (char= (char name 0) #\.)
-           (not (and (plusp (length pattern))
-                     (char= (char pattern 0) #\.))))
-      nil
-      (glob--match-index pattern 0 name 0)))
-
-(defun glob--match-index (pattern pattern-index name name-index)
-  "Recursive matcher behind GLOB-MATCH-P."
   (let ((pattern-length (length pattern))
-        (name-length    (length name)))
-    (cond ((>= pattern-index pattern-length)
-           (>= name-index name-length))
-          ((char= (char pattern pattern-index) #\*)
-           (loop for skip from name-index to name-length
-                 when (glob--match-index pattern (1+ pattern-index) name skip)
-                   return t))
-          ((>= name-index name-length)
-           nil)
-          ((char= (char pattern pattern-index) #\?)
-           (glob--match-index pattern (1+ pattern-index) name (1+ name-index)))
-          ((char= (char pattern pattern-index) #\\)
-           (and (< (1+ pattern-index) pattern-length)
-                (char= (char pattern (1+ pattern-index)) (char name name-index))
-                (glob--match-index pattern (+ pattern-index 2) name (1+ name-index))))
-          (t
-           (and (char= (char pattern pattern-index) (char name name-index))
-                (glob--match-index pattern (1+ pattern-index) name (1+ name-index)))))))
+        (name-length (length name))
+        (pattern-index 0)
+        (name-index 0)
+        (star-rest nil)
+        (star-end 0))
+    (when (and (plusp name-length)
+               (char= (char name 0) #\.)
+               (not (and (plusp pattern-length) (char= (char pattern 0) #\.))))
+      (return-from glob-match-p nil))
+    ;; On a mismatch, let the last star consume one more character.
+    (loop for token = (when (< pattern-index pattern-length)
+                        (char pattern pattern-index))
+          for escaped-p = (eql token #\\)
+          while (< name-index name-length)
+          do (cond ((eql token #\*)
+                    (setf star-rest (incf pattern-index)
+                          star-end name-index))
+                   ((if escaped-p
+                        (and (< (1+ pattern-index) pattern-length)
+                             (char= (char pattern (1+ pattern-index))
+                                    (char name name-index)))
+                        (or (eql token #\?) (eql token (char name name-index))))
+                    (incf pattern-index (if escaped-p 2 1))
+                    (incf name-index))
+                   (star-rest
+                    (setf pattern-index star-rest
+                          name-index (incf star-end)))
+                   (t (return-from glob-match-p nil))))
+    (loop while (and (< pattern-index pattern-length)
+                     (char= (char pattern pattern-index) #\*))
+          do (incf pattern-index))
+    (= pattern-index pattern-length)))
 
 (defun path-exists-p (path)
   "True when PATH names an existing file or directory."

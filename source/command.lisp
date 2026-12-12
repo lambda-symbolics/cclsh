@@ -25,14 +25,14 @@
   "Cache of PATH lookups: command name to namestring or NIL.")
 
 (defvar *path-cache-source* nil
-  "The PATH value *PATH-CACHE* was built against.")
+  "The cache key for *PATH-CACHE*. Includes the working directory if PATH has relative entries.")
 
 (defvar *path-command-names* nil
   "Cached sorted string index of executable names found in PATH, for
    prefix completion.")
 
 (defvar *path-command-names-source* nil
-  "The PATH value *PATH-COMMAND-NAMES* was built against.")
+  "The cache key for *PATH-COMMAND-NAMES*. Includes the working directory if PATH has relative entries.")
 
 
 ;;; Conditions
@@ -630,12 +630,13 @@ string argument invocation."
 ;;; Declared argument parsing
 
 (defstruct (command--parse
-            (:constructor command--make-parse ()))
+             (:constructor command--make-parse (positionals)))
   "Mutable result of parsing one declared command invocation."
   (values             (make-hash-table :test #'eq))
   (present            (make-hash-table :test #'eq))
   (used-options       nil)
   (positional-index   0)
+  positionals
   (pending-option     nil)
   (end-of-options-p   nil)
   (keyword-arguments  nil))
@@ -667,7 +668,7 @@ string argument invocation."
   (make-command-completion-context
    :command          command
    :argument         argument
-   :words            (copy-list words)
+   :words            words
    :used-options     (reverse (command--parse-used-options parse))
    :positional-index (command--parse-positional-index parse)
    :options-enabled-p (not (command--parse-end-of-options-p parse))
@@ -715,15 +716,18 @@ string argument invocation."
           command "~a expects true or false, not ~s"
           (command-argument-name argument) text))))
 
+(defun command--argument-callback-p (value)
+  (or (functionp value) (and (symbolp value) (fboundp value))))
+
 (defun command--convert-argument-value
-    (command argument text words parse)
-  "Convert declared argument TEXT when ARGUMENT explicitly requests it."
-  (let ((context
-          (command--argument-context command argument words parse
-                                     :prefix text)))
+    (command argument text prior-words parse)
+  "Convert declared argument TEXT if ARGUMENT explicitly requests it."
+  (flet ((context ()
+           (command--argument-context command argument (funcall prior-words)
+                                      parse :prefix text)))
     (cond ((command-argument-converter argument)
            (funcall (command-argument-converter argument)
-                    argument context))
+                    argument (context)))
           ((eq (command-argument-value-type argument) ':boolean)
            (if (eq text t)
                t
@@ -774,8 +778,11 @@ string argument invocation."
                 command "~a names no job: ~s"
                 (command-argument-name argument) text)))
           ((eq (command-argument-value-type argument) ':choice)
-           (let ((choices
-                   (command-argument-choice-values argument context)))
+           (let ((choices (command-argument-choice-values
+                           argument
+                           (when (command--argument-callback-p
+                                  (command-argument-choices argument))
+                             (context)))))
              (multiple-value-bind (choice found-p)
                  (command--choice-match text choices)
                (if found-p
@@ -785,11 +792,9 @@ string argument invocation."
                     (command-argument-name argument)
                     (mapcar #'command--argument-value-string choices)
                     text)))))
-          ((or (functionp (command-argument-value-type argument))
-               (and (symbolp (command-argument-value-type argument))
-                    (fboundp (command-argument-value-type argument))))
+          ((command--argument-callback-p (command-argument-value-type argument))
            (funcall (command-argument-value-type argument)
-                    argument context))
+                    argument (context)))
           (t
            (command--argument-failure
             command "~a has unknown conversion type ~s"
@@ -797,7 +802,7 @@ string argument invocation."
             (command-argument-value-type argument))))))
 
 (defun command--record-argument
-    (command argument value words parse &key option-p)
+    (command argument value prior-words parse &key option-p)
   "Convert and record one ARGUMENT VALUE in PARSE."
   (let ((name (command-argument-name argument)))
     (when (and (command--parsed-present-p parse name)
@@ -808,17 +813,14 @@ string argument invocation."
             (if *command-argument-structural-parse*
                 value
                 (command--convert-argument-value
-                 command argument value words parse))))
+                 command argument value prior-words parse))))
       (setf (gethash name (command--parse-present parse)) t)
-      (setf (gethash name (command--parse-values parse))
-            (append (gethash name (command--parse-values parse))
-                    (list converted)))
+      (push converted (gethash name (command--parse-values parse)))
       (when option-p
         (push argument (command--parse-used-options parse))
-        (setf (command--parse-keyword-arguments parse)
-              (append (command--parse-keyword-arguments parse)
-                      (list (command--argument-keyword argument)
-                            converted))))
+        (push (command--argument-keyword argument)
+              (command--parse-keyword-arguments parse))
+        (push converted (command--parse-keyword-arguments parse)))
       converted)))
 
 (defun command--option-long (command name)
@@ -846,19 +848,13 @@ string argument invocation."
      (eq (command-argument-kind argument) ':positional))
    (command-arguments command)))
 
-(defun command--next-positional (command parse)
+(defun command--next-positional (parse)
   "Return the positional argument expected next by PARSE."
-  (let ((index       (command--parse-positional-index parse))
-        (positionals (command--positional-arguments command)))
-    (or (nth index positionals)
-        (let ((last (first (last positionals))))
-          (and last
-               (command-argument-repeating-p last)
-               last)))))
+  (first (command--parse-positionals parse)))
 
-(defun command--numeric-positional-token-p (command parse text)
-  "True when TEXT is a negative value for the next numeric positional."
-  (let ((argument (command--next-positional command parse)))
+(defun command--numeric-positional-token-p (parse text)
+  "True if TEXT is a negative value for the next numeric positional."
+  (let ((argument (command--next-positional parse)))
     (and argument
          (member (command-argument-value-type argument) '(:integer :number))
          (> (length text) 1)
@@ -866,80 +862,80 @@ string argument invocation."
          (command--read-number text)
          t)))
 
-(defun command--record-positional (command value words parse)
+(defun command--record-positional (command value prior-words parse)
   "Record positional VALUE for COMMAND in PARSE."
-  (let ((argument (command--next-positional command parse)))
+  (let ((argument (command--next-positional parse)))
     (unless argument
       (command--argument-failure command "too many positional arguments"))
-    (command--record-argument command argument value words parse)
+    (command--record-argument command argument value prior-words parse)
+    (unless (and (null (rest (command--parse-positionals parse)))
+                 (command-argument-repeating-p argument))
+      (pop (command--parse-positionals parse)))
     (incf (command--parse-positional-index parse))))
 
 (defun command--record-long-option
-    (command token arguments index words parse allow-incomplete)
-  "Record long option TOKEN and return the next argument INDEX."
-  (let* ((equals (position #\= token :start 2))
-         (name   (subseq token 2 equals))
+    (command tail prior-words parse allow-incomplete)
+  "Record the long option at TAIL and return the unconsumed arguments."
+  (let* ((token (first tail))
+         (remaining (rest tail))
+         (equals (position #\= token :start 2))
+         (name (subseq token 2 equals))
          (option (command--option-long command name)))
     (unless option
       (command--argument-failure command "unknown option --~a" name))
-    (cond ((eq (command-argument-value-type option) ':boolean)
+    (cond (equals
            (command--record-argument
-            command option (if equals (subseq token (1+ equals)) t)
-            words parse :option-p t)
-           (1+ index))
-          (equals
-           (command--record-argument
-            command option (subseq token (1+ equals)) words parse
+            command option (subseq token (1+ equals)) prior-words parse
             :option-p t)
-           (1+ index))
-          ((< (1+ index) (length arguments))
+           remaining)
+          ((eq (command-argument-value-type option) ':boolean)
+           (command--record-argument command option t prior-words parse
+                                     :option-p t)
+           remaining)
+          (remaining
            (command--record-argument
-            command option (nth (1+ index) arguments) words parse
-            :option-p t)
-           (+ index 2))
+            command option (first remaining) prior-words parse :option-p t)
+           (rest remaining))
           (allow-incomplete
            (setf (command--parse-pending-option parse) option)
-           (1+ index))
+           nil)
           (t
            (command--argument-failure
             command "option --~a needs ~a"
             name (command-argument-metavariable option))))))
 
 (defun command--record-short-options
-    (command token arguments index words parse allow-incomplete)
-  "Record short options in TOKEN and return the next argument INDEX."
-  (let ((position 1)
-        (next     (1+ index)))
-    (loop while (< position (length token))
-          do (let* ((character (char token position))
-                    (option    (command--option-short command character)))
-               (unless option
-                 (command--argument-failure
-                  command "unknown option -~c" character))
-               (cond ((eq (command-argument-value-type option) ':boolean)
-                      (command--record-argument
-                       command option t words parse :option-p t)
-                      (incf position))
-                     ((< (1+ position) (length token))
-                      (command--record-argument
-                       command option (subseq token (1+ position)) words parse
-                       :option-p t)
-                      (setf position (length token)))
-                     ((< next (length arguments))
-                      (command--record-argument
-                       command option (nth next arguments) words parse
-                       :option-p t)
-                      (incf next)
-                      (setf position (length token)))
-                     (allow-incomplete
-                      (setf (command--parse-pending-option parse) option)
-                      (setf position (length token)))
-                     (t
-                      (command--argument-failure
-                       command "option -~c needs ~a"
-                       character
-                       (command-argument-metavariable option))))))
-    next))
+    (command tail prior-words parse allow-incomplete)
+  "Record the short options at TAIL and return the unconsumed arguments."
+  (let ((token (first tail))
+        (remaining (rest tail)))
+    (loop for position from 1 below (length token)
+          for character = (char token position)
+          for option = (command--option-short command character)
+          do (unless option
+               (command--argument-failure
+                command "unknown option -~c" character))
+             (cond ((eq (command-argument-value-type option) ':boolean)
+                    (command--record-argument
+                     command option t prior-words parse :option-p t))
+                   ((< (1+ position) (length token))
+                    (command--record-argument
+                     command option (subseq token (1+ position)) prior-words
+                     parse :option-p t)
+                    (return remaining))
+                   (remaining
+                    (command--record-argument
+                     command option (first remaining) prior-words parse
+                     :option-p t)
+                    (return (rest remaining)))
+                   (allow-incomplete
+                    (setf (command--parse-pending-option parse) option)
+                    (return nil))
+                   (t
+                    (command--argument-failure
+                     command "option -~c needs ~a"
+                     character (command-argument-metavariable option))))
+          finally (return remaining))))
 
 (defun command--validate-required-arguments (command parse)
   "Signal when PARSE omits a required argument of COMMAND."
@@ -969,37 +965,44 @@ execution deliberately continues to receive raw strings."
   (unless (command-declarative-arguments-p command)
     (command--argument-failure
      command "does not declare parsed command arguments"))
-  (let ((parse (command--make-parse))
-        (index 0)
+  (let ((parse (command--make-parse (command--positional-arguments command)))
+        (tail arguments)
         (*command-argument-structural-parse* structural))
-    (loop while (< index (length arguments))
-          for token = (nth index arguments)
-          for prior = (subseq arguments 0 index)
-          do (cond ((command--parse-end-of-options-p parse)
-                    (command--record-positional command token prior parse)
-                    (incf index))
-                   ((string= token "--")
-                    (setf (command--parse-end-of-options-p parse) t)
-                    (incf index))
-                   ((and (> (length token) 2)
-                         (string= token "--" :end1 2))
-                    (setf index
-                          (command--record-long-option
-                           command token arguments index prior parse
-                           allow-incomplete)))
-                   ((and (> (length token) 1)
-                         (char= (char token 0) #\-)
-                         (not (command--numeric-positional-token-p
-                               command parse token)))
-                    (setf index
-                          (command--record-short-options
-                           command token arguments index prior parse
-                           allow-incomplete)))
-                   (t
-                    (command--record-positional command token prior parse)
-                    (incf index))))
+    (flet ((prior-words ()
+             (loop for rest on arguments until (eq rest tail)
+                   collect (first rest))))
+      (loop while tail
+            do (let ((token (first tail)))
+                 (setf tail
+                       (cond ((command--parse-end-of-options-p parse)
+                              (command--record-positional
+                               command token #'prior-words parse)
+                              (rest tail))
+                             ((string= token "--")
+                              (setf (command--parse-end-of-options-p parse) t)
+                              (rest tail))
+                             ((and (> (length token) 2)
+                                   (string= token "--" :end1 2))
+                              (command--record-long-option
+                               command tail #'prior-words parse allow-incomplete))
+                             ((and (> (length token) 1)
+                                   (char= (char token 0) #\-)
+                                   (not (command--numeric-positional-token-p
+                                         parse token)))
+                              (command--record-short-options
+                               command tail #'prior-words parse allow-incomplete))
+                             (t
+                              (command--record-positional
+                               command token #'prior-words parse)
+                              (rest tail)))))))
     (unless allow-incomplete
       (command--validate-required-arguments command parse))
+    (maphash (lambda (name values)
+               (setf (gethash name (command--parse-values parse))
+                     (nreverse values)))
+             (command--parse-values parse))
+    (setf (command--parse-keyword-arguments parse)
+          (nreverse (command--parse-keyword-arguments parse)))
     parse))
 
 (defun command-arguments-context
@@ -1013,9 +1016,9 @@ The parser is shared with execution, including option grouping and -- rules."
                                     :structural t))
          (argument
            (or (command--parse-pending-option parse)
-               (command--next-positional command parse))))
+                (command--next-positional parse))))
     (command--argument-context
-     command argument words parse
+     command argument (copy-list words) parse
      :prefix prefix :buffer buffer :cursor cursor)))
 
 
@@ -1202,37 +1205,72 @@ argument unchanged."
 
 ;;; PATH lookup
 
-(defun path-directories ()
-  "Return the directories listed in the PATH environment variable."
-  (let ((path (or (getenv "PATH") "")))
+(defun path-directories (&optional (path (getenv "PATH")))
+  "Return the components of PATH. An empty component denotes the current directory."
+  (when path
     (loop with start = 0
           for split = (position #\: path :start start)
-          for piece = (subseq path start split)
-          when (plusp (length piece))
-            collect piece
+          collect (subseq path start split)
           while split
           do (setf start (1+ split)))))
 
-(defun path--search-uncached (name)
-  "Scan PATH for NAME, preserving the executable's invocation name."
-  (loop for directory in (path-directories)
-        for candidate = (concatenate 'string directory "/" name)
-        for found = (ignore-errors (probe-file candidate))
-        when (and found (not (pathname-directory-form-p found)))
-          return (namestring (merge-pathnames candidate))))
+(defun path--cache-source (path)
+  "Return the cache key for PATH. Include the working directory if any entry is relative."
+  (if (and path
+           (loop with start = 0
+                 for separator = (position #\: path :start start)
+                 unless (and (< start (length path))
+                             (char= (char path start) #\/)) return t
+                 while separator
+                 do (setf start (1+ separator))))
+      (cons path (ccl:native-translated-namestring (current-directory)))
+      path))
 
-(defun path-search (name)
-  "Find the executable NAME in PATH. Returns a namestring or NIL.
-   Results are cached until PATH changes or REHASH clears the cache."
-  (let ((path (or (getenv "PATH") "")))
-    (unless (equal path *path-cache-source*)
+(defun path--directory-prefix (directory cwd)
+  "Return an absolute directory name with a trailing slash."
+  (let ((absolute (if (and (plusp (length directory))
+                           (char= (char directory 0) #\/))
+                      directory
+                      (concatenate 'string cwd directory))))
+    (if (char= (char absolute (1- (length absolute))) #\/)
+        absolute
+        (concatenate 'string absolute "/"))))
+
+(defun path--executable-p (candidate)
+  "Return true if CANDIDATE is an executable file."
+  (and (not (find #\Null candidate))
+       ;; POSIX X_OK is 1. Directories also pass this check if searchable.
+       (zerop #+ccl (ccl::with-utf-8-cstr (path candidate)
+                      (external-call "access" :address path :int 1 :int))
+              #+sbcl (cffi:foreign-funcall "access" :string candidate :int 1 :int))
+       (let ((found (ignore-errors (probe-file (uiop:parse-native-namestring candidate)))))
+         (and found (not (pathname-directory-form-p found))))))
+
+(defun path--search-uncached
+    (name &optional (path (getenv "PATH"))
+                    (cwd (ccl:native-translated-namestring (current-directory))))
+  "Scan PATH for executable NAME and preserve the invocation name."
+  (loop for directory in (path-directories path)
+        for candidate = (concatenate 'string (path--directory-prefix directory cwd) name)
+        when (path--executable-p candidate)
+          return candidate))
+
+(defun path-search (name &key refresh)
+  "Find executable NAME in PATH. If REFRESH is true, rescan stale hits and misses."
+  (let* ((path (getenv "PATH"))
+         (source (path--cache-source path)))
+    (unless (equal source *path-cache-source*)
       (clrhash *path-cache*)
-      (setf *path-cache-source* path)))
-  (multiple-value-bind (cached present)
-      (gethash name *path-cache*)
-    (if present
-        cached
-        (setf (gethash name *path-cache*) (path--search-uncached name)))))
+      (setf *path-cache-source* source))
+    (multiple-value-bind (cached present) (gethash name *path-cache*)
+      (if (and present (or (not refresh) (and cached (path--executable-p cached))))
+          cached
+          (let ((found (path--search-uncached name path (and (consp source) (cdr source)))))
+            (setf (gethash name *path-cache*) found)
+            (when (and refresh (equal source *path-command-names-source*))
+              (cond (found (path-command-names-note name))
+                    (cached (setf *path-command-names* nil))))
+            found)))))
 
 
 ;;; Resolution
@@ -1246,15 +1284,18 @@ argument unchanged."
         (structlisp:sorted-string-index-insert *path-command-names* name))))
   (values))
 
-(defun command-resolve (word)
+(defun command-resolve (word &key refresh-path)
   "Resolve WORD to a runnable command.
    Returns (values :builtin command), (values :external path) or
    (values :unknown nil). Words containing a slash bypass builtins and
    PATH and are treated as direct file paths."
   (cond ((find #\/ word)
-         (let ((found (ignore-errors (probe-file word))))
-           (if (and found (not (pathname-directory-form-p found)))
-               (values ':external (namestring (merge-pathnames word)))
+         (let ((path (ignore-errors
+                       (ccl:native-translated-namestring
+                        (merge-pathnames (uiop:parse-native-namestring word)
+                                         (current-directory))))))
+           (if (and path (path--executable-p path))
+               (values ':external path)
                (values ':unknown nil))))
         (t
          (let ((symbol (find-symbol (string-upcase word) *package*)))
@@ -1262,7 +1303,7 @@ argument unchanged."
                     (boundp symbol)
                     (typep (symbol-value symbol) 'command))
                (values ':builtin (symbol-value symbol))
-               (let ((path (path-search word)))
+               (let ((path (path-search word :refresh refresh-path)))
                  (if path
                      (values ':external path)
                      (values ':unknown nil))))))))
@@ -1292,24 +1333,8 @@ argument unchanged."
          nil)))
 
 (defun command-resolve-fresh (word)
-  "Resolve WORD like COMMAND-RESOLVE, but retry a PATH miss with a
-   fresh filesystem scan. Highlighting caches a miss for every prefix
-   typed, so a program installed after the cache was built would stay
-   invisible until REHASH; execution paths use this instead and pay
-   the rescan only when the cache says no. A fresh hit backfills the
-   lookup and completion caches."
-  (multiple-value-bind (kind target)
-      (command-resolve word)
-    (if (and (eq kind ':unknown)
-             (not (find #\/ word)))
-        (let ((found (path--search-uncached word)))
-          (if found
-              (progn
-                (setf (gethash word *path-cache*) found)
-                (path-command-names-note word)
-                (values ':external found))
-              (values ':unknown nil)))
-        (values kind target))))
+  "Resolve WORD and refresh stale PATH entries before execution."
+  (command-resolve word :refresh-path t))
 
 
 ;;; Execution
