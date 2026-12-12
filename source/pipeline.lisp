@@ -3,10 +3,9 @@
 ;;; Lisp helpers over shell commands: PIPE connects stages with Unix
 ;;; style pipes, SEQ runs stages one after another, ALL and ANY are the
 ;;; && and || equivalents, and CAPTURE returns a pipeline's output as a
-;;; string. A stage is written (name argument...) where NAME resolves
-;;; exactly like the first word of a command line. Arguments are evaluated
-;;; Lisp expressions; proper lists splice into the argument vector, which
-;;; lets the public GLOB function supply any number of matching paths.
+;;; string. Write (name argument...) for a command or (:lisp form...)
+;;; for inline Lisp. In command arguments, use bare words for lowercase
+;;; literals, strings for exact spelling and Lisp forms for computed values.
 ;;;
 ;;; Redirection is spelled as stages recognized by name inside PIPE and
 ;;; CAPTURE: (from "file") as the first stage feeds standard input,
@@ -28,33 +27,51 @@
              (format stream "~a" (pipeline-syntax-error-message condition)))))
 
 (defun pipeline--argument-words (value)
-  "Convert one evaluated stage argument VALUE into command words.
-
-NIL contributes no words, a proper list contributes one word per element,
-and every other value contributes one word. Elements and scalar values use
-PRINC-TO-STRING, preserving the former scalar argument behavior."
-  (cond ((null value)
-         nil)
-        ((and (listp value)
-              (ignore-errors (list-length value)))
+  "Return a fresh list of words for VALUE. Splice proper lists once."
+  (cond ((null value) nil)
+        ((and (consp value) (ignore-errors (list-length value)))
          (mapcar #'princ-to-string value))
-        (t
-         (list (princ-to-string value)))))
+        (t (list (princ-to-string value)))))
+
+(defun pipeline--word-p (symbol environment)
+  "Return true for a literal command word in ENVIRONMENT.
+DEFCOMMAND declares names like HELP special. For global specials, only
+use the value implicitly if the name follows the *variable* convention."
+  (multiple-value-bind (kind local)
+      (#+ccl ccl:variable-information #+sbcl sb-cltl2:variable-information
+       symbol environment)
+    (or (null kind)
+        (and (eq kind :special) (not local)
+             (let ((name (symbol-name symbol)))
+               (not (and (> (length name) 2)
+                         (char= #\* (char name 0) (char name (1- (length name)))))))))))
+
+(defmacro pipeline--arguments (&rest arguments &environment environment)
+  "Expand literal words and evaluate each computed argument once, in order."
+  (let ((forms
+          (loop for arg in arguments
+                collect (cond ((and (symbolp arg) (pipeline--word-p arg environment))
+                               (string-downcase arg))
+                              ((and (consp arg) (eq (car arg) :lisp))
+                               `(progn ,@(cdr arg)))
+                              (t arg)))))
+    (if (every #'stringp forms)
+        `(list ,@forms)
+        `(nconc ,@(loop for form in forms
+                        collect (if (stringp form)
+                                    `(list ,form)
+                                    `(pipeline--argument-words ,form)))))))
 
 (defun pipeline--stage-form (stage)
-  "Translate one (name argument...) STAGE into a runtime stage form."
+  "Expand STAGE without running its Lisp body before the worker starts."
   (destructuring-bind (head &rest arguments) stage
-    (let ((name (command-designator-name head)))
-      (if arguments
-          `(cons ,name
-                 (append
-                  ,@(mapcar (lambda (argument)
-                              `(pipeline--argument-words ,argument))
-                            arguments)))
-          `(list ,name)))))
+    (if (eq head :lisp)
+        `(list :lisp (lambda () ,@arguments))
+        `(cons ,(command-designator-name head) (pipeline--arguments ,@arguments)))))
 
 (defmacro pipe (&rest stages)
-  "Run STAGES as a pipeline: (pipe (ls \"-la\") (grep \"lisp\")).
+  "Connect commands and Lisp forms: (pipe (ls -la) (grep lisp)).
+   Use (:lisp body...) to read and write the stage's standard streams.
    Proper-list arguments splice, so (glob \"*.lisp\") supplies every match.
    (from \"file\") first feeds standard input, (to \"file\") or
    (append-to \"file\") last redirects the output, and (error-to
@@ -70,30 +87,33 @@ PRINC-TO-STRING, preserving the former scalar argument behavior."
   `(pipeline-capture (list ,@(mapcar #'pipeline--stage-form stages))))
 
 (defmacro cmd (name &rest arguments)
-  "Run one command from the middle of Lisp code: (cmd git \"status\").
-   NAME resolves like the first word of a command line and ARGUMENTS
-   are evaluated Lisp expressions, stringified like pipe stages; proper
-   lists splice into the argument vector. Returns the exit status."
-  `(stage-sequence-run (list ,(pipeline--stage-form (list* name arguments)))
-                       ':always))
+  "Run one command, as in (cmd git status), and return its exit status.
+   Use strings for exact spelling and (:lisp form) for explicit evaluation."
+  (if (eq name :lisp)
+      `(command-status-record (command-result-status (locally ,@arguments)))
+      `(pipeline--run-command ,(command-designator-name name)
+                              (pipeline--arguments ,@arguments))))
 
 (defmacro seq (&rest stages)
-  "Run STAGES in order regardless of exit statuses, like cmd1; cmd2.
-   Returns the exit status of the last stage."
-  `(stage-sequence-run (list ,@(mapcar #'pipeline--stage-form stages))
-                       ':always))
+  "Run STAGES in order and return the last status. Evaluate arguments
+   just before each command. A (:lisp body...) stage runs in the caller."
+  (if stages `(progn ,@(loop for stage in stages collect `(cmd ,@stage))) 0))
+
+(defun pipeline--conditional-form (stages operator)
+  "Use AND or OR to short-circuit STAGES and keep the deciding status."
+  (let ((status (gensym "STATUS")))
+    `(let ((,status 0))
+       (,operator ,@(loop for stage in stages
+                          collect `(zerop (setf ,status (cmd ,@stage)))))
+       ,status)))
 
 (defmacro all (&rest stages)
-  "Run STAGES in order, stopping at the first failure, like cmd1 && cmd2.
-   Returns the first nonzero exit status, or zero."
-  `(stage-sequence-run (list ,@(mapcar #'pipeline--stage-form stages))
-                       ':while-successful))
+  "Run STAGES until one fails. Return the first nonzero status or zero."
+  (pipeline--conditional-form stages 'and))
 
 (defmacro any (&rest stages)
-  "Run STAGES in order, stopping at the first success, like cmd1 || cmd2.
-   Returns the first zero exit status, or the last status."
-  `(stage-sequence-run (list ,@(mapcar #'pipeline--stage-form stages))
-                       ':until-successful))
+  "Run STAGES until one succeeds. Return zero or the last failure status."
+  (pipeline--conditional-form stages 'or))
 
 
 ;;; Runtime
@@ -292,7 +312,9 @@ PRINC-TO-STRING, preserving the former scalar argument behavior."
   "Resolve and validate every command and redirect before opening files."
   (loop for (name . arguments) in stages
         collect
-        (cond ((string= name "from")
+        (cond ((eq name :lisp)
+               (list :builtin (first arguments) nil ":lisp"))
+              ((string= name "from")
                (list ':redirect-in
                      (pipeline--redirect-path name arguments)
                      nil))
@@ -797,6 +819,13 @@ has started, so an asynchronous task abort cannot leave an unowned child."
       (when (first process-cell)
         (shell-process-kill-reap (first process-cell))))))
 
+(defun pipeline--invoke-builtin (stage)
+  "Run an inline closure or a named command with STAGE's streams bound."
+  (let ((target (pipeline-stage-target stage)))
+    (etypecase target
+      (function (command-result-status (funcall target)))
+      (command (command-execute-builtin target (pipeline-stage-arguments stage))))))
+
 (defun pipeline--builtin-task (stage group &key standard-input
                                             standard-output
                                             error-output
@@ -888,10 +917,7 @@ has started, so an asynchronous task abort cannot leave an unowned child."
                                 (*presentation-enabled*
                                   (and presentation-enabled
                                        (not presentation-disabled))))
-                            (let ((status
-                                    (command-execute-builtin
-                                     (pipeline-stage-target stage)
-                                     (pipeline-stage-arguments stage))))
+                            (let ((status (pipeline--invoke-builtin stage)))
                               (force-output output)
                               (unless (eq error-stream output)
                                 (force-output error-stream))
@@ -1274,30 +1300,12 @@ has started, so an asynchronous task abort cannot leave an unowned child."
       (pipeline--execute (pipeline--resolve-stages stages) :capture t)
     (values (or captured "") status)))
 
-(defun stage-sequence-run (stages mode)
-  "Run STAGES one after another in the foreground. MODE is :ALWAYS,
-   :WHILE-SUCCESSFUL (stop on failure) or :UNTIL-SUCCESSFUL (stop on
-   success). Returns the deciding exit status."
-  (let ((status 0))
-    (loop for (name . arguments) in stages
-          do (multiple-value-bind (kind target)
-                 (command-resolve-fresh name)
-               (let ((*job-command-label*
-                       (format nil "~{~a~^ ~}" (cons name arguments))))
-                 (setf status
-                       (ecase kind
-                         (:builtin  (command-execute-builtin target
-                                                             arguments))
-                         (:external (command-execute-external target
-                                                              arguments))
-                         (:unknown  (error 'command-not-found-error
-                                           :name name)))))
-               (command-status-record status)
-               (case mode
-                 (:while-successful
-                  (unless (zerop status)
-                    (return)))
-                 (:until-successful
-                  (when (zerop status)
-                    (return))))))
-    status))
+(defun pipeline--run-command (name arguments)
+  "Run one foreground command and record its status."
+  (multiple-value-bind (kind target) (command-resolve-fresh name)
+    (let ((*job-command-label* (format nil "~{~a~^ ~}" (cons name arguments))))
+      (command-status-record
+       (ecase kind
+         (:builtin  (command-execute-builtin target arguments))
+         (:external (command-execute-external target arguments))
+         (:unknown  (error 'command-not-found-error :name name)))))))

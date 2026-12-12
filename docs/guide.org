@@ -152,35 +152,47 @@ work. Non-string values are stringified:
 
 * Pipelines
 
-Process orchestration is Lisp. Stage heads resolve like the first word
-of a command line. Stage arguments are evaluated expressions: a scalar
-becomes one stringified argument, =NIL= vanishes, and a
-proper list splices one level.
+Write each stage as =(command argument...)=. Use bare words for lowercase
+arguments. Use strings for spaces, case-sensitive options like ="-D"=,
+leading zeros or a word that also names a local variable.
 
 #+begin_src lisp
-(cmd git "status")
-(pipe (ls "-la") (grep "lisp"))
-(pipe (ls "-1" (glob "screenshot-*"))
-      (wc "-l"))
-(seq (make "clean") (make))
-(all (make) (make "install"))
-(any (probe) (echo "fallback"))
-
-(let ((pattern "defun"))
-  (pipe (git "grep" pattern) (wc "-l")))
+(cmd git status)
+(pipe (ls -la) (grep lisp))
+(seq (s6-rc -d change iwd) (s6-rc -u change iwd))
+(all (make) (make install))
+(any (probe) (echo fallback))
 #+end_src
 
-- =glob= applies the same =~=, environment-variable, =*= and =?=
-  expansion as a bare command word and returns a proper list. Matches
-  are sorted within each pattern; pattern order is kept. An unmatched
-  pattern stays literal. Ordinary strings are literal: ="-l"= is a
-  flag, =-l= is a Lisp variable.
-- =cmd= is the single-command sibling of a pipe stage. The head
-  resolves like a command word; the arguments are evaluated Lisp
-  expressions. The exit status comes back.
-- =run= is the function counterpart when the program name is computed.
-  It uses ordinary function-call semantics. Spread a computed list
-  with =apply=:
+Local variables, Lisp constants, symbol macros and declared =*special*=
+variables supply their values. Use =(:lisp form)= to request evaluation
+explicitly, including for a global variable without the asterisks.
+Ordinary Lisp calls work too. A scalar supplies one argument, =nil=
+supplies none, and a proper list supplies one per element.
+
+#+begin_src lisp
+(let ((pattern "defun"))
+  (pipe (git grep pattern) (wc -l)))
+(cmd echo (:lisp (+ 40 2)))
+(pipe (ls "-1" (glob "screenshot-*")) (wc -l))
+#+end_src
+
+Use =(:lisp body...)= as a stage to run Lisp in place of a command.
+In =pipe= and =capture=, read from standard input and write to standard
+output. An integer result sets the exit status. Other results mean success.
+
+#+begin_src lisp
+(capture (echo hello) (:lisp (write-line (string-upcase (read-line)))))
+;; => "HELLO", 0
+#+end_src
+
+In =seq=, =all= and =any=, each stage runs in turn. Its arguments can
+refer to changes from earlier stages. In =all=, stop at the first failure.
+In =any=, stop at the first success. Skipped arguments never run.
+
+Use =glob= for filename expansion. It expands =~=, environment variables,
+=*= and =?=, sorts matches per pattern and keeps unmatched patterns literal.
+For a computed program name, call =run=. Use =apply= to pass a list:
 
 #+begin_src lisp
 (apply #'run "ls" "-1" (glob "screenshot-*"))
@@ -218,10 +230,10 @@ echo deployed (capture (git "rev-parse" "--short" "HEAD"))
 File redirection is byte-transparent. =capture= decodes UTF-8. Error
 redirection covers builtin stages' =*error-output*= too.
 
-Each form returns the deciding exit status and records it in
-=*last-status*=. Builtin commands can appear inside =pipe=; they run
-concurrently and stream to the next stage. A synchronous =run= inside
-such a builtin joins the pipeline.
+Check =*last-status*= for the deciding exit status. With =capture= you
+also get it as the second value. Builtins and inline Lisp stages run
+concurrently with other pipeline stages. A synchronous =run= inside
+one of them joins the pipeline.
 
 * Unicode
 

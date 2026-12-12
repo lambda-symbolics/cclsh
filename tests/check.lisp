@@ -1042,6 +1042,46 @@
                                     :if-does-not-exist ':ignore)))))
 
 
+;;;; -- Command words and inline Lisp --
+
+(let ((service "old"))
+  (check-equal "seq returns the last command status" 23
+               (cclsh:seq (:lisp (setf service "iwd"))
+                          (check-stage-arguments -d change service "-D" cclsh:help)))
+  (check-equal "seq reads variables after the preceding stage"
+               '("-d" "change" "iwd" "-D" "help") *check-stage-arguments*))
+
+(let ((cclsh:*last-status* 12))
+  (symbol-macrolet ((extra '("one" "two")))
+    (cclsh:cmd check-stage-arguments cclsh:*last-status* extra)
+    (check-equal "special variables and symbol macros supply values"
+                 '("12" "one" "two") *check-stage-arguments*)))
+
+(let ((calls 0))
+  (cclsh:cmd check-stage-arguments before (:lisp (incf calls) (list calls 2)) after)
+  (check-equal "inline arguments splice once in place"
+               '("before" "1" "2" "after") *check-stage-arguments*)
+  (check-equal "all stops on a Lisp failure" 7
+               (cclsh:all (:lisp 7) (check-stage-arguments (incf calls))))
+  (check-equal "any stops on a noninteger Lisp result" 0
+               (cclsh:any (:lisp 5) (:lisp nil) (check-stage-arguments (incf calls))))
+  (check-equal "skipped arguments have no side effects" 1 calls))
+
+(let ((prefix "got: "))
+  (multiple-value-bind (text status)
+      (cclsh:capture ("/usr/bin/printf" word)
+                     (:lisp (write-string prefix) (write-line (read-line)))
+                     ("/usr/bin/cat"))
+    (check-equal "Lisp filters inherit streams and lexical bindings" "got: word" text)
+    (check-equal "external stage after Lisp exits successfully" 0 status)))
+
+(multiple-value-bind (text status)
+    (cclsh:capture (:lisp (write-string "note" *error-output*) 17) (merge-error))
+  (check-equal "merge-error includes Lisp diagnostics" "note" text)
+  (check-equal "capture returns the final Lisp status" 17 status)
+  (check-equal "capture records the final Lisp status" 17 cclsh:*last-status*))
+
+
 ;;;; -- Pipeline-aware run --
 
 (multiple-value-bind (text status)

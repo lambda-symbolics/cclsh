@@ -195,27 +195,32 @@ Lisp, NAME may be a function object or symbol. CCL's native source notes
 provide the definition; no SB-INTROSPECT is needed.")
 
     ("pipelines" "pipe, capture, glob, seq, all and any"
-     "Process orchestration is spelled in Lisp. A stage is (name
-argument...) where NAME resolves like a command word and the arguments
-are evaluated expressions. A scalar becomes one string, NIL vanishes,
-and a proper list splices one level. Strings stay literal, so quote
-flags and use glob for explicit filesystem expansion:
+     "Write each stage as (command argument...). Use bare words for lowercase
+arguments and strings for exact spelling, as in \"-D\" or \"HEAD\".
 
-  (pipe (ls \"-la\") (grep \"lisp\"))     ls -la | grep lisp
-  (pipe (ls \"-1\" (glob \"screenshot-*\")) (wc \"-l\"))
-  (seq (make \"clean\") (make))          make clean ; make
-  (all (make) (make \"install\"))        make && make install
-  (any (probe) (echo \"fallback\"))      probe || echo fallback
+  (pipe (ls -la) (grep lisp))          ls -la | grep lisp
+  (seq (make clean) (make))            make clean ; make
+  (all (make) (make install))          make && make install
+  (any (probe) (echo fallback))        probe || echo fallback
+
+Local variables, constants, symbol macros and declared *special* variables
+supply their values. Use (:lisp form) for explicit evaluation. A proper
+list supplies one argument per element. NIL supplies none.
 
   (let ((pattern \"defun\"))
-    (pipe (git \"grep\" pattern) (wc \"-l\")))
+    (pipe (git grep pattern) (wc -l)))
+  (cmd echo (:lisp (+ 40 2)))
 
-  (defcommand emit () (format t \"b~%a~%\") 0)
-  (pipe (emit) (sort))                 builtins can sit in pipes
+Use (:lisp body...) as a stage to run Lisp instead of a command:
 
-A synchronous run inside a builtin stage inherits that stage's
-standard streams and pipeline job. This makes defcommand wrappers
-around external programs compose with pipe, capture and redirection.
+  (capture (echo hello) (:lisp (write-line (string-upcase (read-line)))))
+
+Write output to the stage's standard streams. An integer result sets the
+exit status. Other results mean success. In seq, all and any, arguments
+are evaluated only when you reach their stage.
+
+A synchronous run inside a builtin or Lisp stage inherits that stage's
+standard streams and joins the pipeline job.
 
 glob applies the same ~, environment-variable, * and ? expansion as a
 bare command word and returns the matches as an ordinary list. Matches

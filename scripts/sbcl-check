@@ -40,6 +40,8 @@ expect_output 'cba
 0' -c '(pipe (echo "abc") (rev))'
 expect_output 'builtin
 0' -c '(progn (defcommand emit () (write-line "builtin")) (pipe (emit) (cat)))'
+expect_output 'OK: word
+0' -c '(let ((prefix "OK")) (pipe (echo word) (:lisp (format t "~a: ~a~%" prefix (read-line)))))'
 expect_output '__SBCL_ARGV__("tests/sbcl-argv.sh.lisp" "--batch" "-R" "report")__' \
     tests/sbcl-argv.sh.lisp --batch -R report
 

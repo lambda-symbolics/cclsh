@@ -1314,6 +1314,10 @@ argument unchanged."
 
 ;;; Execution
 
+(defun command-result-status (result)
+  "Use an integer Lisp result as the exit status. Otherwise return zero."
+  (if (integerp result) result 0))
+
 (defun command-execute-builtin (command arguments)
   "Invoke builtin COMMAND with raw ARGUMENTS and return an exit status.
 --help prints generated help without entering the command body. Commands with
@@ -1324,11 +1328,10 @@ one diagnostic and return status 2."
       (cond ((command--help-request-p command arguments)
              (command-print-help command))
             (t
-             (let ((result
-                     (if (command-declarative-arguments-p command)
-                         (funcall (command--invoker command) arguments)
-                         (apply (command-function command) arguments))))
-               (if (integerp result) result 0))))
+             (command-result-status
+              (if (command-declarative-arguments-p command)
+                  (funcall (command--invoker command) arguments)
+                  (apply (command-function command) arguments)))))
     (command-argument-error (condition)
       (format *error-output* "cclsh: ~a~%" condition)
       (force-output *error-output*)
