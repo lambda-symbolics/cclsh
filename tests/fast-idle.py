@@ -46,6 +46,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cclsh-idle-") as temporary:
         environment = dict(os.environ, XDG_RUNTIME_DIR=temporary,
                            CCLSH_SAFE="1", TERM="xterm")
+        # The test PTY is independent of the invoking terminal.
+        environment.pop("SSH_TTY", None)
+        environment.pop("GPG_TTY", None)
         command = [launcher, "daemon"]
         subprocess.run(command + ["start"], env=environment, check=True)
         master = None
