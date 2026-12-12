@@ -51,7 +51,8 @@
 (defconstant +process-o-create+ sb-posix:o-creat)
 (defconstant +process-o-truncate+ sb-posix:o-trunc)
 (defconstant +process-o-append+ sb-posix:o-append)
-(defconstant +process-f-duplicate+ sb-posix:f-dupfd)
+#+linux
+(defconstant +process-f-duplicate-cloexec+ 1030)
 (defconstant +process-wuntraced+ sb-posix:wuntraced)
 (defconstant +process-sigkill+ sb-posix:sigkill)
 (defconstant +process-sigint+ sb-posix:sigint)
@@ -105,9 +106,20 @@
   (values))
 
 (defun fd-duplicate (descriptor &optional (minimum 3))
-  "Duplicate DESCRIPTOR at or above MINIMUM."
+  "Duplicate DESCRIPTOR at or above MINIMUM and close the copy on exec."
+  ;; The pipeline sentinel must not inherit a writer to its own input.
   (handler-case
-      (sb-posix:fcntl descriptor +process-f-duplicate+ minimum)
+      #+linux
+      (sb-posix:fcntl descriptor +process-f-duplicate-cloexec+ minimum)
+      #-linux
+      (let ((copy (sb-posix:fcntl descriptor sb-posix:f-dupfd minimum)))
+        (handler-case
+            (progn
+              (sb-posix:fcntl copy sb-posix:f-setfd 1) ; FD_CLOEXEC
+              copy)
+          (sb-posix:syscall-error (condition)
+            (fd-close copy)
+            (error condition))))
     (sb-posix:syscall-error (condition)
       (process--system-error descriptor "duplicate fd" condition))))
 

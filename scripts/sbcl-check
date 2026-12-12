@@ -38,6 +38,8 @@ expect_output sbcl-cclsh-ok -c 'echo sbcl-cclsh-ok'
 expect_output 42 -c '(+ 40 2)'
 expect_output 'cba
 0' -c '(pipe (echo "abc") (rev))'
+expect_output 'builtin
+0' -c '(progn (defcommand emit () (write-line "builtin")) (pipe (emit) (cat)))'
 expect_output '__SBCL_ARGV__("tests/sbcl-argv.sh.lisp" "--batch" "-R" "report")__' \
     tests/sbcl-argv.sh.lisp --batch -R report
 
