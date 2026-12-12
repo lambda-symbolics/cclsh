@@ -64,7 +64,7 @@
         name = "cl-colorist-${builtins.substring 0 7 clColoristRev}";
         url = "https://github.com/lambda-symbolics/cl-colorist.git";
         rev = clColoristRev;
-        hash = "sha256-xo+U65B57TCQdJDsokdGtiG0jW5oJiq/cQW6rTlgXic=";
+        hash = "sha256-ZnX5+Id9bzvQ2G1wbhd3epVg6HzAHhFSP+gUCREfBBw=";
         leaveDotGit = true;
       };
 
