@@ -9,7 +9,7 @@
 
 (in-package #:cclsh)
 
-(defparameter *cclsh-version* "1.9.0"
+(defparameter *cclsh-version* "2.0.0"
   "The cclsh version reported by --version.")
 
 (defparameter +launcher-path-variable+ "CCLSH_LAUNCHER_PATH"
