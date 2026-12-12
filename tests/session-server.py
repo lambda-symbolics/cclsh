@@ -1,5 +1,6 @@
 """Exercise multiple real terminals attached to one SBCL shell image."""
 
+import fcntl
 import os
 from pathlib import Path
 import pty
@@ -71,9 +72,20 @@ def context_switches(pid):
 
 def main():
     with tempfile.TemporaryDirectory(prefix="cclsh-session-") as directory:
+        endpoint = directory + "/server.sock"
         environment = dict(os.environ, XDG_RUNTIME_DIR=directory,
+                           CCLSH_DAEMON_SOCKET=endpoint,
                            XDG_CONFIG_HOME=directory + "/safe-config",
                            CCLSH_SAFE="1", TERM="xterm")
+        # A stale PID may belong to another process.
+        with open(endpoint + ".lock", "w") as lock, subprocess.Popen(["sleep", "30"]) as other:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                Path(endpoint + ".pid").write_text(str(other.pid))
+                busy = subprocess.run([LAUNCHER, "start"], env=environment, timeout=10)
+                assert busy.returncode == 1 and other.poll() is None
+            finally:
+                other.terminate()
         subprocess.run([LAUNCHER, "start"], env=environment, check=True, timeout=45)
         terminals = []
         try:
@@ -150,7 +162,6 @@ def main():
             assert b"LAST=30!" in one.command('(format t "LAST=~d!~%" *)')
 
             # A malformed packet must only close its own connection.
-            endpoint = f"{directory}/cclshd-{os.getuid()}/server.sock"
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as bad:
                 bad.connect(endpoint)
                 bad.send(b"invalid packet")

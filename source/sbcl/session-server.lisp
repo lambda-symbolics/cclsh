@@ -465,7 +465,6 @@
       (ignore-errors (server--shutdown listener))
       (fd-close listener)
       (ignore-errors (delete-file path))
-      (ignore-errors (delete-file (concatenate 'string path ".pid")))
       (let ((sessions (ccl:with-lock-grabbed (*server-lock*)
                         (loop for session being the hash-values of *server-sessions*
                               collect session))))

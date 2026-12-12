@@ -141,31 +141,34 @@ done:
     return -failure;
 }
 
+static int reap_child(int socket, int index)
+{
+    int status;
+    for (;;) {
+        pid_t pid = waitpid(children[index].pid, &status,
+                            WNOHANG | WUNTRACED | WCONTINUED);
+        if (pid < 0 && errno == EINTR) continue;
+        if (pid <= 0) return pid;
+        uint32_t event[3] = {(uint32_t)pid, 0, 0};
+        if (WIFEXITED(status)) { event[1] = 1; event[2] = WEXITSTATUS(status); }
+        else if (WIFSIGNALED(status)) { event[1] = 2; event[2] = WTERMSIG(status); }
+        else if (WIFSTOPPED(status)) { event[1] = 3; event[2] = WSTOPSIG(status); }
+        if (getenv("CCLSH_SESSION_DEBUG"))
+            fprintf(stderr, "cclsh-session: child %ld state=%u code=%u\n",
+                    (long)pid, event[1], event[2]);
+        int finished = WIFEXITED(status) || WIFSIGNALED(status);
+        if (finished) children[index].pid = 0;
+        if (sh_send(socket, sh_child, 0, event, sizeof(event), NULL, 0) < 0) return -1;
+        if (finished) return 0;
+    }
+}
+
 static int reap_children(int socket)
 {
-    int status, index;
-    pid_t pid;
-    /* Keep exited group leaders until the shell finishes constructing the
-     * pipeline. Reaping them earlier can destroy a group before its next
-     * stage joins, particularly with short-lived commands on NetBSD. */
-    for (index = 0; index < 256; index++) {
-        if (!children[index].pid || !children[index].monitored) continue;
-        while ((pid = waitpid(children[index].pid, &status,
-                            WNOHANG | WUNTRACED | WCONTINUED)) > 0) {
-            uint32_t event[3] = {(uint32_t)pid, 0, 0};
-            if (WIFEXITED(status)) { event[1] = 1; event[2] = WEXITSTATUS(status); }
-            else if (WIFSIGNALED(status)) { event[1] = 2; event[2] = WTERMSIG(status); }
-            else if (WIFSTOPPED(status)) { event[1] = 3; event[2] = WSTOPSIG(status); }
-            if (getenv("CCLSH_SESSION_DEBUG"))
-                fprintf(stderr, "cclsh-session: child %ld state=%u code=%u\n",
-                        (long)pid, event[1], event[2]);
-            if (sh_send(socket, sh_child, 0, event, sizeof(event), NULL, 0) < 0) return -1;
-            if (event[1] == 1 || event[1] == 2) {
-                children[index].pid = 0;
-                break;
-            }
-        }
-    }
+    /* Keep group leaders until all pipeline stages have joined the group. */
+    for (int index = 0; index < 256; index++)
+        if (children[index].pid && children[index].monitored &&
+            reap_child(socket, index) < 0) return -1;
     return 0;
 }
 
@@ -193,14 +196,18 @@ static int session(int socket)
     if (type != sh_accept) return -1;
     if (pipe(wake_pipe) < 0) return -1;
     for (index = 0; index < 2; index++) {
-        fcntl(wake_pipe[index], F_SETFL, O_NONBLOCK);
-        fcntl(wake_pipe[index], F_SETFD, FD_CLOEXEC);
+        if (fcntl(wake_pipe[index], F_SETFL, O_NONBLOCK) < 0 ||
+            fcntl(wake_pipe[index], F_SETFD, FD_CLOEXEC) < 0) return -1;
     }
     action.sa_handler = notify;
     sigemptyset(&action.sa_mask);
     sigaction(SIGCHLD, &action, NULL); sigaction(SIGHUP, &action, NULL);
     sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL);
     sigaction(SIGQUIT, &action, NULL);
+    sigset_t child_signal;
+    sigemptyset(&child_signal);
+    sigaddset(&child_signal, SIGCHLD);
+    sigprocmask(SIG_UNBLOCK, &child_signal, NULL);
     signal(SIGTTOU, SIG_IGN); signal(SIGTTIN, SIG_IGN);
     /* Once committed, failure must never execute the command a second time. */
     result = 70;
@@ -212,17 +219,17 @@ static int session(int socket)
     }
     while (!stopping) {
         struct pollfd items[] = {{socket, POLLIN, 0}, {wake_pipe[0], POLLIN, 0}};
-        int ready;
-        if (reap_children(socket) < 0) break;
-        ready = poll(items, 2, -1);
-        if (ready < 0 && errno != EINTR) break;
+        int ready = poll(items, 2, -1);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0) break;
         if (items[1].revents & POLLIN) {
             while (read(wake_pipe[0], body, sizeof(body)) > 0) {}
+            if (reap_children(socket) < 0) break;
         }
-        if (reap_children(socket) < 0) break;
         if (items[0].revents & POLLIN) {
             int32_t answer = -EPROTO;
             int opened = -1;
+            int monitor = -1;
             if (sh_receive(socket, &type, &token, body, &length, fds, &count) < 0) break;
             if (type == sh_spawn) answer = spawn_child(body, length, fds, count);
             else if (type == sh_foreground && length == 4) {
@@ -242,10 +249,14 @@ static int session(int socket)
                 answer = opened < 0 ? -errno : 0;
             } else if (type == sh_monitor && length == 4) {
                 uint32_t pid; memcpy(&pid, body, 4);
-                for (index = 0; index < 256; index++)
-                    if (children[index].pid == (pid_t)pid)
+                for (index = 0; index < 256; index++) {
+                    if (pid && children[index].pid == (pid_t)pid) {
                         children[index].monitored = 1;
-                answer = 0;
+                        monitor = index;
+                        break;
+                    }
+                }
+                answer = monitor < 0 ? -ESRCH : 0;
             }
             while (count) close(fds[--count]);
             {
@@ -254,6 +265,8 @@ static int session(int socket)
                 if (opened >= 0) close(opened);
                 if (sent < 0) break;
             }
+            /* SIGCHLD may have arrived before the monitor request. */
+            if (monitor >= 0 && reap_child(socket, monitor) < 0) break;
         } else if (items[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
     }
 done:
@@ -297,38 +310,20 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "start")) {
         pid_t pid;
         int index;
-        char pid_path[4096];
-        /* A quick probe: a healthy server answers at once. */
         management_timeout_ms = 1000;
         if (management(argv[2], 0, 1) == 0) return 0;
-        management_timeout_ms = 5000;
-        /*
-         * No usable server.  A stale one still holding the socket and the
-         * lock would make the new server fail: retire it by the pid it
-         * left next to the socket (its own user's process only).
-         */
-        if (sh_pid_file(argv[2], pid_path, sizeof(pid_path)) == 0) {
-            FILE *f = fopen(pid_path, "r");
-            long stale = 0;
-            if (f) {
-                if (fscanf(f, "%ld", &stale) != 1) stale = 0;
-                fclose(f);
+        /* Only the server may replace the socket, under the listener lock. */
+        int lock = sh_lock(argv[2]);
+        if (lock < 0) {
+            if (lock == -EWOULDBLOCK) {
+                if (management(argv[2], 0, 1) == 0) return 0;
+                fprintf(stderr, "cclshd: server busy, try again later\n");
+            } else {
+                fprintf(stderr, "cclshd: cannot lock %s: %s\n", argv[2], strerror(-lock));
             }
-            if (stale > 1 && stale != getpid() && kill((pid_t)stale, 0) == 0) {
-                int tries;
-                kill((pid_t)stale, SIGTERM);
-                for (tries = 0; tries < 20 && kill((pid_t)stale, 0) == 0; tries++)
-                    poll(NULL, 0, 100);
-                if (kill((pid_t)stale, 0) == 0) {
-                    kill((pid_t)stale, SIGKILL);
-                    for (tries = 0; tries < 20 && kill((pid_t)stale, 0) == 0; tries++)
-                        poll(NULL, 0, 100);
-                }
-                fprintf(stderr, "cclshd: retired unresponsive server pid %ld\n", stale);
-            }
-            unlink(pid_path);
+            return 1;
         }
-        unlink(argv[2]);
+        close(lock);
         pid = fork();
         if (pid < 0) return 1;
         if (pid == 0) {

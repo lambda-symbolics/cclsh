@@ -120,14 +120,13 @@ static int address_for(const char *path, struct sockaddr_un *address)
     return 0;
 }
 
-int sh_listen(const char *path)
+int sh_lock(const char *path)
 {
     struct sockaddr_un address;
     struct stat status;
     char directory[sizeof(address.sun_path)], lock_path[sizeof(address.sun_path) + 6];
     char *slash;
     int descriptor, error = address_for(path, &address);
-    mode_t mask;
     if (error) return error;
     strcpy(directory, path);
     slash = strrchr(directory, '/');
@@ -137,11 +136,23 @@ int sh_listen(const char *path)
     if (!S_ISDIR(status.st_mode) || status.st_uid != geteuid() ||
         (status.st_mode & 077) != 0) return -EACCES;
     snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
-    server_lock = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (server_lock < 0) return -errno;
-    if (flock(server_lock, LOCK_EX | LOCK_NB) < 0) {
-        error = errno; close(server_lock); server_lock = -1; return -error;
+    descriptor = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (descriptor < 0) return -errno;
+    if (flock(descriptor, LOCK_EX | LOCK_NB) < 0) {
+        error = errno; close(descriptor); return -error;
     }
+    return descriptor;
+}
+
+int sh_listen(const char *path)
+{
+    struct sockaddr_un address;
+    struct stat status;
+    mode_t mask;
+    int descriptor, error = address_for(path, &address);
+    if (error) return error;
+    server_lock = sh_lock(path);
+    if (server_lock < 0) return server_lock;
     descriptor = socket(AF_UNIX, SOCK_SEQPACKET, 0);
     if (descriptor < 0) { error = errno; goto failure; }
     fcntl(descriptor, F_SETFD, FD_CLOEXEC);
@@ -154,18 +165,6 @@ int sh_listen(const char *path)
     error = bind(descriptor, (struct sockaddr *)&address, sizeof(address));
     umask(mask);
     if (error < 0 || listen(descriptor, 32) < 0) { error = errno; goto failure; }
-    {
-        char pid_path[sizeof(address.sun_path) + 5];
-        if (sh_pid_file(path, pid_path, sizeof(pid_path)) == 0) {
-            int fd = open(pid_path, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-            if (fd >= 0) {
-                char text[32];
-                int n = snprintf(text, sizeof(text), "%ld\n", (long)getpid());
-                if (n > 0) (void)write(fd, text, (size_t)n);
-                close(fd);
-            }
-        }
-    }
     return descriptor;
 failure:
     if (descriptor >= 0) close(descriptor);
@@ -203,13 +202,6 @@ void sh_set_timeout(int socket, int milliseconds)
     struct timeval timeout = {milliseconds / 1000, (milliseconds % 1000) * 1000};
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-}
-
-/* The listening server's pid, next to the socket, so that a stale server
- * can be replaced by "start" (the flock alone identifies no process). */
-int sh_pid_file(const char *path, char *buffer, size_t size)
-{
-    return snprintf(buffer, size, "%s.pid", path) < (int)size ? 0 : -ENAMETOOLONG;
 }
 
 int sh_connect(const char *path)

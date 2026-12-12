@@ -28,10 +28,10 @@ source overrides. Startup configuration is loaded for each attached session.
 For startup diagnostics, run =scripts/cclshd run= in the foreground instead
 of =start=. =CCLSH_SESSION_DEBUG= enables native spawn/child-state logging.
 
-The socket defaults to =${XDG_RUNTIME_DIR}/cclshd-UID/server.sock=, or
-=${TMPDIR:-/tmp}/cclshd-UID/server.sock= without =XDG_RUNTIME_DIR=.
-=CCLSH_DAEMON_SOCKET= overrides it; its parent directory must be private
-(0700) and owned by your user. Server and client verify peer ownership.
+The default socket is =${TMPDIR:-/tmp}/cclshd-UID/server.sock=. To use
+another path, set =CCLSH_DAEMON_SOCKET=. You must own the parent directory
+and set the permissions to 0700. If the server is busy, retry =start= later.
+The server and client verify peer ownership.
 This is a same-user service, not a remote shell or a privilege boundary.
 
 * What is separate, and what is shared?
