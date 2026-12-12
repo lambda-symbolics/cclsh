@@ -88,6 +88,7 @@ static struct file_identity runtime_image_identity;
 static struct file_identity broker_identity;
 static uid_t own_uid;
 static gid_t own_gid;
+static int64_t next_worker_attempt;
 static volatile sig_atomic_t daemon_stop_requested;
 static volatile sig_atomic_t relay_signal;
 static volatile sig_atomic_t relay_resize;
@@ -892,6 +893,7 @@ worker_poll_starting(struct worker *workers)
             } else if ((items[0].revents & POLLIN) &&
                 read(worker->control_fd, &value, 1) == 1 && value == 'R') {
                 worker->state = worker_ready;
+                next_worker_attempt = 0;
             } else if (items[0].revents &
                        (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
                 worker_discard(worker);
@@ -915,7 +917,12 @@ static void
 ensure_ready_worker(struct worker *workers)
 {
     if (worker_count(workers, worker_ready) == 0 &&
-        worker_count(workers, worker_starting) == 0) {
+        worker_count(workers, worker_starting) == 0 &&
+        worker_find_slot(workers) >= 0) {
+        int64_t now = monotonic_milliseconds();
+        if (now < next_worker_attempt) return;
+        /* A successful fork can still end in an exec or startup failure. */
+        next_worker_attempt = now + 1000;
         worker_spawn(workers);
     }
 }
@@ -1588,7 +1595,6 @@ daemon_loop(int notify_descriptor)
         close(lock_descriptor);
         return 1;
     }
-    ensure_ready_worker(workers);
     while (!daemon_stop_requested) {
         struct pollfd items[1 + 3 * max_workers];
         int item_count = 1;
@@ -1638,7 +1644,9 @@ daemon_loop(int notify_descriptor)
         if (worker_find_slot(workers) >= 0 &&
             worker_count(workers, worker_ready) == 0 &&
             worker_count(workers, worker_starting) == 0) {
-            timeout = 1000;
+            int64_t now = monotonic_milliseconds();
+            timeout = now < 0 ? 1000 : now < next_worker_attempt
+                ? (int)(next_worker_attempt - now) : 0;
         }
         result = wait_for_events(items, (nfds_t)item_count, timeout,
                                  &previous_mask);

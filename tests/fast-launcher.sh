@@ -126,6 +126,19 @@ wait_for_no_daemon()
 }
 
 
+# Count failed starts during the five seconds before the daemon times out.
+broken=$temporary_directory/broken
+mkdir "$broken"
+cp "$fast_shell" "$broken/cclsh-fast"
+printf '%s\n' '#!/bin/sh' 'echo attempt >> "$0.attempts"' 'exit 1' > "$broken/cclsh"
+chmod +x "$broken/cclsh"
+echo dummy > "$broken/cclsh.image"
+if fast_environment "$broken/cclsh-fast" daemon start; then
+    fail "a failed worker was reported ready"
+fi
+attempts=$(wc -l < "$broken/cclsh.attempts")
+[ "$attempts" -ge 2 ] && [ "$attempts" -le 6 ] ||
+    fail "expected spaced retries, got $attempts attempts"
 # An absent daemon must make every noninteractive form an exact direct exec.
 daemon_command stop >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "daemon remained live before fallback checks"
