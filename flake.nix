@@ -6,6 +6,8 @@
     # The macOS package tracks the darwin-tested channel separately so its
     # SBCL can move without rebuilding the Linux CCL package.
     nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Newer Nixpkgs releases lack a working SBCL build for Intel Macs.
+    nixpkgs-intel.url = "github:NixOS/nixpkgs/nixpkgs-25.05-darwin";
   };
 
   outputs =
@@ -13,6 +15,7 @@
       self,
       nixpkgs,
       nixpkgs-darwin,
+      nixpkgs-intel,
     }:
     let
       system = "x86_64-linux";
@@ -364,7 +367,8 @@
       sbclLauncherFor =
         darwinSystem:
         let
-          p = import nixpkgs-darwin { system = darwinSystem; };
+          packages = if darwinSystem == "x86_64-darwin" then nixpkgs-intel else nixpkgs-darwin;
+          p = import packages { system = darwinSystem; };
           template = quicklispTemplateFor p;
           # Plain trees: leaveDotGit hashes are not reproducible across hosts.
           source =
@@ -377,7 +381,7 @@
           sources = {
             clinedi = source "clinedi" clinediRev "sha256-zqVfTJ2bJvNZ485wqnhCNDytOZXckIBSBgOY57LScLA=";
             structlisp = source "structlisp" structlispRev "sha256-PkdOV4vZqdksdKl0Kh3rN+geiO8FF/yjVKUFhY1G78E=";
-            cl-colorist = source "cl-colorist" clColoristRev "sha256-UhQnhWYyX+VYhYbiLCMfw3vutdNyWn/CJj2xQPKYcAM=";
+            cl-colorist = source "cl-colorist" clColoristRev "sha256-VrJkXhLkRaAcv+f7ckSgIeH8oU3Ft2XAXaAs13pPNnw=";
             colorlisp = source "colorlisp" colorlispRev "sha256-P8zoiBaNyZpR9QDJOi3wF/D3BWy3GaPOlz/LPBd4Tyc=";
             colordiff = source "colordiff" colordiffRev "sha256-lvTWd4kS2/gfja7pUGIxtD4Mr57TJg+7knQU0zAL6pM=";
           };
@@ -411,9 +415,11 @@
                     seed=\$(mktemp -d "\$ql.XXXXXX")
                     cp -R ${template}/. "\$seed/"
                     chmod -R u+w "\$seed"
-                    # A concurrent first run may win; mv then nests the seed.
-                    mv "\$seed" "\$ql" 2>/dev/null || true
-                    rm -rf "\$seed" "\$ql/\$(basename "\$seed")"
+                    # A second launcher may have installed the template first.
+                    if ! ${p.coreutils}/bin/mv -T "\$seed" "\$ql" 2>/dev/null; then
+                        rm -rf "\$seed"
+                        test -f "\$ql/setup.lisp" || { echo "cclsh: cannot install Quicklisp in \$ql" >&2; exit 1; }
+                    fi
                 fi
                 export CCLSH_QUICKLISP_SETUP="\$ql/setup.lisp"
             fi

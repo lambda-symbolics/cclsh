@@ -46,7 +46,8 @@ expect_output '__SBCL_ARGV__("tests/sbcl-argv.sh.lisp" "--batch" "-R" "report")_
     tests/sbcl-argv.sh.lisp --batch -R report
 
 # Verify the actual child dispositions, not just the host's numeric flags.
-check_directory=$(mktemp -d "${TMPDIR:-/tmp}/cclsh-sbcl-check.XXXXXX")
+temporary=${TMPDIR:-/tmp}
+check_directory=$(mktemp -d "${temporary%/}/cclsh-sbcl-check.XXXXXX")
 trap 'rm -rf -- "$check_directory"' 0
 "${CC:-cc}" -std=c99 -Wall -Wextra -Werror tests/child-signals.c \
     -o "$check_directory/child-signals"

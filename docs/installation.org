@@ -88,25 +88,26 @@ and safe mode do not execute them.
 
 ** Nix on macOS
 
-The flake also packages the SBCL source launcher for =aarch64-darwin= and
-=x86_64-darwin=, with SBCL and the locked sibling sources included:
+On Apple Silicon and Intel Macs, use Nix to run CCLSH once or add it to
+your profile:
 
 #+begin_src sh
 nix run github:lambda-symbolics/cclsh
-nix profile install github:lambda-symbolics/cclsh
+nix profile add github:lambda-symbolics/cclsh
 #+end_src
 
-Without =~/quicklisp= or =CCLSH_QUICKLISP_SETUP=, the first run copies the
-packaged Quicklisp client to the same data directory saved images use, then
-Quicklisp downloads the SBCL host libraries once. The limits of the SBCL
-launcher below apply.
+The package includes SBCL and the five Lisp projects CCLSH depends on.
+On Intel Macs, it uses SBCL 2.5.4 from Nixpkgs 25.05.
+
+If you have no =~/quicklisp/setup.lisp= and haven't set =CCLSH_QUICKLISP_SETUP=,
+CCLSH installs Quicklisp on first use. The default directory is
+=~/.local/share/cclsh/quicklisp/=. Quicklisp downloads the libraries below.
 
 ** SBCL on macOS or Linux
 
-The =scripts/cclsh-sbcl= launcher runs the checkout with SBCL. It uses
-Quicklisp for the small host layer (=cffi=, =bordeaux-threads= and
-=trivial-gray-streams=), retains cclsh's normal syntax and user startup file,
-and does not require a C compiler or a saved image.
+Run =scripts/cclsh-sbcl= to start CCLSH from a checkout without a C compiler
+or a saved image. You can use your usual syntax and startup file. Install
+Quicklisp for =cffi=, =bordeaux-threads=, =trivial-gray-streams= and =cl-ppcre=.
 
 On macOS, install SBCL with Homebrew; Linux distributions normally package it:
 

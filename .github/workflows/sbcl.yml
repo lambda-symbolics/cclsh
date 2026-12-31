@@ -71,3 +71,32 @@ jobs:
                 summary: `\`\`\`text\n${output}\n\`\`\``
               }
             });
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: Run the Nix launcher in a sized terminal
+        env:
+          CCLSH_SAFE: 1
+        run: |
+          set -euo pipefail
+          nix run . -- --version
+          out=$(nix build . --no-link --print-out-paths)
+          script -q /dev/null sh -c 'stty rows 37 cols 103; exec "$@"' sh \
+            "$out/bin/cclsh" -c '(let ((home (sb-posix:getenv "HOME"))
+                                       (path (sb-posix:getenv "PATH")))
+                (assert (equal (multiple-value-list (cclsh::terminal-size)) (list 37 103)))
+                (assert (equal home (sb-posix:getenv "HOME")))
+                (assert (equal path (sb-posix:getenv "PATH")))
+                (format t "terminal OK: ~d~%" (+ 40 2))
+                (values))' | tee output
+          grep -F 'terminal OK: 42' output
