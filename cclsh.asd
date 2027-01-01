@@ -3,51 +3,54 @@
   :author "Lukáš Hozda"
   :license "ISC"
   :encoding :utf-8
-  :depends-on ("clinedi" "colordiff" "structlisp"
-               #+sbcl "bordeaux-threads"
+  :description "Run Unix commands and pipelines from Common Lisp"
+  :depends-on (#+sbcl "bordeaux-threads"
                #+sbcl "sb-cltl2"
+               #+sbcl "sb-posix"
                #+sbcl "trivial-gray-streams"
                #+sbcl "cffi")
-  :components ((:module "source"
-                :components
-                 (#+sbcl (:file "sbcl/compat")
-                 (:file "package" :depends-on (#+sbcl "sbcl/compat"))
-                 (:file "session-state" :depends-on ("package"))
-                 #+ccl (:file "environment" :depends-on ("package"))
-                 #+sbcl (:file "environment" :pathname "sbcl/environment"
-                          :depends-on ("session-state"))
-                 #+ccl (:file "prewarm" :depends-on ("package" "environment"))
-                 #+sbcl (:file "prewarm" :pathname "sbcl/prewarm"
-                          :depends-on ("package" "environment"))
-                 #+ccl (:file "terminal" :depends-on ("package"))
-                 #+sbcl (:file "terminal" :pathname "sbcl/terminal"
-                          :depends-on ("session-state"))
-                 #+ccl (:file "process" :depends-on ("package" "environment"))
-                 #+sbcl (:file "process" :pathname "sbcl/process"
-                          :depends-on ("package" "environment"))
-                 (:file "lexer"    :depends-on ("package"))
-                 (:file "command"  :depends-on ("package" "environment" "lexer"))
-                 (:file "jobs"     :depends-on ("command" "terminal" "process"))
-                 (:file "expand"   :depends-on ("lexer" "command" "environment"))
-                 (:file "highlight" :depends-on ("terminal" "lexer" "command" "expand"))
-                 (:file "history"
-                  :depends-on ("lexer" "environment" "process"))
-                 (:file "prompt"   :depends-on ("terminal" "command" "expand" "environment" "jobs"))
-                 (:file "pipeline" :depends-on ("command" "jobs" "session-state"))
-                 (:file "directory"
-                  :depends-on ("command" "jobs" "expand" "terminal" "pipeline"))
-                 (:file "complete" :depends-on ("lexer" "command" "expand" "highlight"))
-                 (:file "edit" :depends-on ("command" "jobs" "expand" "environment"))
-                 (:file "builtins" :depends-on ("command" "jobs" "expand" "terminal" "history" "complete"))
-                 (:file "manual"   :depends-on ("command" "terminal"))
-                 (:file "line-editor" :depends-on ("terminal" "highlight" "history" "complete"))
-                 (:file "dispatch"
-                  :depends-on ("command" "jobs" "expand" "lexer" "highlight"
-                               "complete" "directory" "builtins"))
-                 (:file "main"
-                  :depends-on ("dispatch" "line-editor" "prompt" "directory"
-                               "builtins" "pipeline" "jobs" "manual"
-                               "prewarm"))
-                 #+sbcl (:file "session-server" :pathname "sbcl/session-server"
-                          :depends-on ("main")))))
-  :description "A system shell running inside Common Lisp")
+  :in-order-to ((test-op (test-op "cclsh/tests")))
+  :components
+  ((:module "source"
+    :serial t
+    :components (#+sbcl (:file "sbcl/compat")
+                 (:file "package")
+                 (:file "session-state")
+                 (:file #+ccl "environment" #+sbcl "sbcl/environment")
+                 (:file #+ccl "process" #+sbcl "sbcl/process")
+                 (:file #+ccl "terminal" #+sbcl "sbcl/terminal")
+                 (:file "command")
+                 (:file "jobs")
+                 (:file "glob")
+                 (:file "pipeline")))))
+
+(defsystem "cclsh/tests"
+  :depends-on ("cclsh")
+  :components ((:file "tests/library"))
+  :perform (test-op (op system)
+             (uiop:symbol-call :cclsh-tests :check-library)))
+
+(defsystem "cclsh/shell"
+  :description "The interactive CCLSH shell and script interpreter"
+  :license "ISC"
+  :encoding :utf-8
+  :depends-on ("cclsh" "clinedi" "colordiff" "structlisp")
+  :pathname "source/"
+  :serial t
+  :components ((:file "shell-package")
+               (:file "presentation")
+               (:file #+ccl "prewarm" #+sbcl "sbcl/prewarm")
+               (:file "lexer")
+               (:file "expand")
+               (:file "highlight")
+               (:file "history")
+               (:file "prompt")
+               (:file "directory")
+               (:file "complete")
+               (:file "edit")
+               (:file "builtins")
+               (:file "manual")
+               (:file "line-editor")
+               (:file "dispatch")
+               (:file "main")
+               #+sbcl (:file "sbcl/session-server")))

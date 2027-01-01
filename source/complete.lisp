@@ -6,6 +6,24 @@
 
 (in-package #:cclsh)
 
+(defvar *path-command-names* nil
+  "A sorted index of executable names for prefix completion.")
+
+(defvar *path-command-names-source* nil
+  "The PATH cache key for *PATH-COMMAND-NAMES*.")
+
+(defun path-command-names-refresh (source name path)
+  "Add NAME to the current index or discard the index if NAME disappeared."
+  (when (and *path-command-names* (equal source *path-command-names-source*))
+    (if path
+        (multiple-value-bind (start end)
+            (structlisp:sorted-string-index-equal-range *path-command-names* name)
+          (when (= start end)
+            (structlisp:sorted-string-index-insert *path-command-names* name)))
+        (setf *path-command-names* nil))))
+
+(setf *path-refresh-hook* #'path-command-names-refresh)
+
 (defun string-prefix-p (prefix string)
   "True when STRING starts with PREFIX."
   (and (<= (length prefix) (length string))

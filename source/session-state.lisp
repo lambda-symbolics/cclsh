@@ -8,3 +8,9 @@
 (defvar *shell-session* nil "Shared-server session, or NIL in an ordinary shell.")
 (defvar *session-environment* nil "Session environment table, or NIL for libc.")
 (defvar *session-process-function* nil "Session native-job protocol adapter.")
+
+(defvar *presentation-variable* nil
+  "The special variable that controls terminal formatting in shell pipelines.")
+
+(defun presentation-enabled-p ()
+  (and *presentation-variable* (symbol-value *presentation-variable*)))

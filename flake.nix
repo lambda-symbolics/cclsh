@@ -306,6 +306,8 @@
           export CCLSH_QUICKLISP_SETUP="$TMPDIR/quicklisp/setup.lisp"
           export CCLSH_PACKAGED_QUICKLISP_TEMPLATE="$out/share/cclsh/quicklisp"
           export ASDF_OUTPUT_TRANSLATIONS="$PWD/:$TMPDIR/cclsh-fasl/"
+          # ColorLisp compiles Tree-sitter in the empty validation home.
+          export CCLSH_BUILD_VALIDATION_TIMEOUT=120
           scripts/build
           scripts/build-fast
 
@@ -343,12 +345,10 @@
       portableCclsh = cclsh.overrideAttrs (old: {
         pname = "cclsh-portable";
         buildPhase =
-          ''
-            export CCLSH_BUILD_VALIDATION_TIMEOUT=120
-          ''
-          + lib.replaceStrings
+          lib.replaceStrings
             [
-              ''export CCLSH_PACKAGED_QUICKLISP_TEMPLATE="$out/share/cclsh/quicklisp"
+              ''
+                export CCLSH_PACKAGED_QUICKLISP_TEMPLATE="$out/share/cclsh/quicklisp"
               ''
             ]
             [ "" ]

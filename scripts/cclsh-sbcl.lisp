@@ -132,7 +132,8 @@
      (dolist (specification *dependency-specifications*)
        (ensure-selected-system (first specification) (pop dependencies)))
      (ensure-selected-system "cclsh" cclsh-asd)
-     (asdf:load-system "cclsh"))))
+     (ensure-selected-system "cclsh/shell" cclsh-asd)
+     (asdf:load-system "cclsh/shell"))))
 
 (if (equal (uiop:getenv "CCLSH_SERVER_MODE") "run")
     (cclsh::server-run (or (uiop:getenv "CCLSH_SERVER_SOCKET")

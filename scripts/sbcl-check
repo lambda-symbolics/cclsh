@@ -9,6 +9,12 @@ if ! command -v "$sbcl_command" >/dev/null 2>&1; then
     exit 1
 fi
 
+"$sbcl_command" --noinform --no-userinit --non-interactive \
+    --load "${CCLSH_QUICKLISP_SETUP:-$HOME/quicklisp/setup.lisp}" \
+    --eval '(asdf:load-asd (truename "cclsh.asd"))' \
+    --eval '(ql:quickload :cclsh :silent t)' \
+    --eval '(asdf:test-system :cclsh)' </dev/null
+
 run_cclsh()
 {
     CCLSH_SAFE=1 CCLSH_SBCL="$sbcl_command" scripts/cclsh-sbcl "$@"

@@ -475,6 +475,9 @@ before other jobs. If PREDICATE is given, consider only matching jobs."
         do (job--wait-for-change job))
   (values))
 
+(defvar *job-fresh-line* #'fresh-line)
+(defvar *job-error-text* #'identity)
+
 (defun job--suspend (job)
   "Book a stopped foreground JOB into the table and announce it.
    JOB-RUN-FOREGROUND has already retained the job's terminal mode and
@@ -485,7 +488,7 @@ before other jobs. If PREDICATE is given, consider only matching jobs."
     (setf (job-status job) ':stopped)
     (job-touch job))
   (setf (job-reported job) ':stopped)
-  (terminal-fresh-line)
+  (funcall *job-fresh-line*)
   (job-print job *error-output*)
   (force-output *error-output*)
   (+ 128 +sigtstp+))
@@ -734,53 +737,6 @@ before other jobs. If PREDICATE is given, consider only matching jobs."
           (serious-condition () nil)))))
   (values))
 
-(defun shell-quit (status)
-  "Signal registered jobs and leave the shell with STATUS.
-   A caller like cclsh -c ... | head can close standard output early,
-   making the exit-time stream flush signal on the broken pipe; the error
-   handler then falls back to a hard exit instead of dropping the dying
-   image into an endless break loop."
-  (terminal-finish-semantic-command status)
-  (jobs--signal-exit)
-  #+ccl
-  (quit status :error-handler (lambda (condition)
-                                (declare (ignore condition))
-                                (external-call "_exit" :int status)))
-  #+sbcl
-  (quit status))
-
-(defvar *jobs-exit-warned* nil
-  "True right after the stopped jobs warning was printed, letting the
-   directly following exit attempt proceed.")
-
-(defvar *jobs-exit-confirmed* nil
-  "Bound around each dispatched line and end-of-file to the warning
-   state the attempt starts under, so exit twice in a row goes
-   through while any other command rearms the warning.")
-
-(defun jobs-stopped-p ()
-  "True when the job table holds a stopped job."
-  (and (find-if (lambda (job)
-                  (eq (job-refresh job) ':stopped))
-                *jobs*)
-       t))
-
-(defun jobs-exit-blocked-p ()
-  "True when leaving the shell should be refused because of stopped
-   jobs. Prints the warning and remembers it so the next attempt is
-   allowed through."
-  (cond ((not (jobs-stopped-p))
-         nil)
-        (*jobs-exit-confirmed*
-         nil)
-        (t
-         (format *error-output* "~a~%"
-                 (ansi-colorize "cclsh: there are stopped jobs" ':red))
-         (force-output *error-output*)
-         (setf *jobs-exit-warned* t)
-         t)))
-
-
 ;;; Job builtins
 
 (defun jobs-count ()
@@ -834,10 +790,10 @@ Standard job selectors and command prefixes retain JOB-FIND precedence."
 (defun job--complain (builtin spec)
   "Report a job lookup failure for BUILTIN and return its exit status."
   (format *error-output* "~a~%"
-          (ansi-colorize (if spec
-                             (format nil "~a: no such job: ~a" builtin spec)
-                             (format nil "~a: no current job" builtin))
-                         ':red))
+          (funcall *job-error-text*
+                   (if spec
+                       (format nil "~a: no such job: ~a" builtin spec)
+                       (format nil "~a: no current job" builtin))))
   (force-output *error-output*)
   1)
 
@@ -845,9 +801,8 @@ Standard job selectors and command prefixes retain JOB-FIND precedence."
   "Report that the job BUILTIN was aimed at has already finished and
    return the exit status."
   (format *error-output* "~a~%"
-          (ansi-colorize (format nil "~a: job [~d] has finished"
-                                 builtin (job-id job))
-                         ':red))
+          (funcall *job-error-text*
+                   (format nil "~a: job [~d] has finished" builtin (job-id job))))
   (force-output *error-output*)
   1)
 
@@ -857,8 +812,7 @@ Standard job selectors and command prefixes retain JOB-FIND precedence."
   (let ((show-pid (equal arguments '("-l"))))
     (cond ((and arguments (not show-pid))
            (format *error-output* "~a~%"
-                   (ansi-colorize "jobs: the only supported option is -l"
-                                  ':red))
+                   (funcall *job-error-text* "jobs: the only supported option is -l"))
            1)
           (t
            (jobs--report *standard-output* :show-pid show-pid)
@@ -900,10 +854,8 @@ Standard job selectors and command prefixes retain JOB-FIND precedence."
            (job--complain-finished "bg" job))
           ((eq (job-status job) ':running)
            (format *error-output* "~a~%"
-                   (ansi-colorize
-                    (format nil "bg: job [~d] is already running"
-                            (job-id job))
-                    ':red))
+                   (funcall *job-error-text*
+                            (format nil "bg: job [~d] is already running" (job-id job))))
            (force-output *error-output*)
            0)
           (t
@@ -917,15 +869,17 @@ Standard job selectors and command prefixes retain JOB-FIND precedence."
            0))))
 
 (defun run (program &rest arguments)
-  "Run PROGRAM with ARGUMENTS in the foreground and return its exit
-   status. PROGRAM is a symbol or a string, arguments are stringified
-   with PRINC-TO-STRING. When called synchronously by a builtin PIPE or
-   CAPTURE stage, an external PROGRAM inherits that stage's standard
-   descriptors and process group. Signals COMMAND-NOT-FOUND-ERROR."
-  (let ((name  (command-designator-name program))
-        (words (mapcar #'princ-to-string arguments)))
+  "Run PROGRAM in the foreground and return the exit status.
+Use a symbol for a command in a specific package or a string for a name
+in the current package. External commands use PATH. Each argument becomes
+one string. If a program is missing, signal COMMAND-NOT-FOUND-ERROR."
+  (run-command program (mapcar #'princ-to-string arguments)))
+
+(defun run-command (program words)
+  "Run PROGRAM with a list of argument strings and record the status."
+  (let ((name (command-designator-name program)))
     (multiple-value-bind (kind target)
-        (command-resolve-fresh name)
+        (command-resolve-fresh name program)
       (let ((*job-command-label* (format nil "~{~a~^ ~}" (cons name words))))
         (command-status-record
          (ecase kind

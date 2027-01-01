@@ -3,7 +3,8 @@
 (require :asdf)
 
 (asdf:load-asd (truename "cclsh.asd"))
-(asdf:load-system "cclsh")
+(asdf:test-system "cclsh")
+(asdf:load-system "cclsh/shell")
 
 (defvar *check-failures* nil
   "Descriptions of failed regression checks.")

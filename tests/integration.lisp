@@ -608,21 +608,6 @@ exit 0
                                  (user-homedir-pathname)))
                (integration-fail "Quicklisp setup.lisp is unavailable")))
          (input (integration-path "library-host.input"))
-         (clinedi-directory
-           (let ((override (uiop:getenv "CCLSH_CLINEDI_SOURCE")))
-             (if (and override (plusp (length override)))
-                 (uiop:ensure-directory-pathname override)
-                 (truename "../clinedi/"))))
-         (clinedi-asd
-           (truename (merge-pathnames "clinedi.asd" clinedi-directory)))
-         (cl-colorist-directory
-           (let ((override (uiop:getenv "CCLSH_CL_COLORIST_SOURCE")))
-             (if (and override (plusp (length override)))
-                 (uiop:ensure-directory-pathname override)
-                 (truename "../cl-colorist/"))))
-         (cl-colorist-asd
-           (truename
-            (merge-pathnames "cl-colorist.asd" cl-colorist-directory)))
          (cclsh-asd (truename "cclsh.asd"))
          (ccl-command (or (uiop:getenv "CCLSH_TEST_CCL") "ccl"))
          (ccl-image (uiop:getenv "CCLSH_TEST_CCL_IMAGE"))
@@ -658,10 +643,9 @@ exit 0
                \"signal\" :int 22 :address (ccl:%int-to-ptr 0) :address)~%
               (load ~s :verbose nil :external-format :utf-8)~%
               (asdf:load-asd ~s)~%
-              (asdf:load-asd ~s)~%
-              (asdf:load-asd ~s)~%
               (ql:quickload :cclsh :silent t)~%
-              (in-package :cclsh-user)~%
+              (defpackage :library-host (:use :cl) (:import-from :cclsh :pipe :fg))~%
+              (in-package :library-host)~%
               (flet ((sigttou-blocked-p ()~%
                        (ccl:%stack-block~%
                            ((signals cclsh::+terminal-sigset-size+))~%
@@ -720,8 +704,6 @@ exit 0
                             (sigttou-default-p)))))~%
               (ccl:quit 0)~%"
              (namestring setup)
-             (namestring cl-colorist-asd)
-             (namestring clinedi-asd)
              (namestring cclsh-asd)))
     (let* ((result
              (integration-run-arguments

@@ -67,7 +67,7 @@ use the value implicitly if the name follows the *variable* convention."
   (destructuring-bind (head &rest arguments) stage
     (if (eq head :lisp)
         `(list :lisp (lambda () ,@arguments))
-        `(cons ,(command-designator-name head) (pipeline--arguments ,@arguments)))))
+        `(cons ',head (pipeline--arguments ,@arguments)))))
 
 (defmacro pipe (&rest stages)
   "Connect commands and Lisp forms: (pipe (ls -la) (grep lisp)).
@@ -91,8 +91,7 @@ use the value implicitly if the name follows the *variable* convention."
    Use strings for exact spelling and (:lisp form) for explicit evaluation."
   (if (eq name :lisp)
       `(command-status-record (command-result-status (locally ,@arguments)))
-      `(pipeline--run-command ,(command-designator-name name)
-                              (pipeline--arguments ,@arguments))))
+      `(run-command ',name (pipeline--arguments ,@arguments))))
 
 (defmacro seq (&rest stages)
   "Run STAGES in order and return the last status. Evaluate arguments
@@ -310,9 +309,10 @@ use the value implicitly if the name follows the *variable* convention."
 
 (defun pipeline--resolve-stages (stages)
   "Resolve and validate every command and redirect before opening files."
-  (loop for (name . arguments) in stages
+  (loop for (program . arguments) in stages
+        for name = (command-designator-name program)
         collect
-        (cond ((eq name :lisp)
+        (cond ((eq program :lisp)
                (list :builtin (first arguments) nil ":lisp"))
               ((string= name "from")
                (list ':redirect-in
@@ -341,7 +341,7 @@ use the value implicitly if the name follows the *variable* convention."
                (list ':merge-error nil nil))
               (t
                (multiple-value-bind (kind target)
-                   (command-resolve-fresh name)
+                   (command-resolve-fresh name program)
                  (when (eq kind ':unknown)
                    (error 'command-not-found-error :name name))
                  (list kind target arguments
@@ -913,15 +913,16 @@ has started, so an asynchronous task abort cannot leave an unowned child."
                                 (*run-external-executor*
                                   (lambda (path arguments)
                                     (pipeline--run-external
-                                     run-context path arguments)))
-                                (*presentation-enabled*
-                                  (and presentation-enabled
-                                       (not presentation-disabled))))
+                                     run-context path arguments))))
+                          (progv (when *presentation-variable*
+                                   (list *presentation-variable*))
+                                 (list (and presentation-enabled
+                                            (not presentation-disabled)))
                             (let ((status (pipeline--invoke-builtin stage)))
                               (force-output output)
                               (unless (eq error-stream output)
                                 (force-output error-stream))
-                              (values status nil)))))))
+                              (values status nil))))))))
                 (setf complete t)
                 task))))
       (unless complete
@@ -1173,7 +1174,7 @@ has started, so an asynchronous task abort cannot leave an unowned child."
         (error-output *error-output*)
         (package *package*)
         (argv *argv*)
-        (presentation-enabled *presentation-enabled*))
+        (presentation-enabled (presentation-enabled-p)))
     (setf (pipeline-task-group-tasks group) nil)
     (dolist (stage (pipeline-plan-stages plan))
       (when (eq (pipeline-stage-kind stage) ':builtin)
@@ -1299,13 +1300,3 @@ has started, so an asynchronous task abort cannot leave an unowned child."
   (multiple-value-bind (status captured)
       (pipeline--execute (pipeline--resolve-stages stages) :capture t)
     (values (or captured "") status)))
-
-(defun pipeline--run-command (name arguments)
-  "Run one foreground command and record its status."
-  (multiple-value-bind (kind target) (command-resolve-fresh name)
-    (let ((*job-command-label* (format nil "~{~a~^ ~}" (cons name arguments))))
-      (command-status-record
-       (ecase kind
-         (:builtin  (command-execute-builtin target arguments))
-         (:external (command-execute-external target arguments))
-         (:unknown  (error 'command-not-found-error :name name)))))))

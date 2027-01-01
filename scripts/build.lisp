@@ -342,15 +342,14 @@
 (build-load-dependencies)
 
 (defun build-load-cclsh ()
-  "Load cclsh from this checkout after its locked dependency."
+  "Load the library and shell from this checkout."
   (let ((asd (truename "cclsh.asd")))
     (asdf:load-asd asd)
-    (let ((loaded (truename
-                   (asdf:system-source-file
-                    (asdf:find-system "cclsh")))))
-      (unless (equal asd loaded)
-        (build-fail "ASDF selected ~a instead of ~a" loaded asd)))
-    (asdf:load-system "cclsh" :force t)))
+    (dolist (name '("cclsh" "cclsh/shell"))
+      (let ((loaded (truename (asdf:system-source-file (asdf:find-system name)))))
+        (unless (equal asd loaded)
+          (build-fail "ASDF selected ~a instead of ~a" loaded asd)))
+      (asdf:load-system name :force t))))
 
 (build-load-cclsh)
 (build-verify-dependency-identities)
@@ -432,7 +431,9 @@
 ;; a matched, content-addressed pair atomically. scripts/build installs the
 ;; local pair only after both files exist and the saved image validates.
 (build-verify-dependency-identities)
-(dolist (system '("cclsh"
+(dolist (system '("cclsh/shell"
+                  "cclsh/tests"
+                  "cclsh"
                   "clinedi"
                   "clinedi/tests"
                   "structlisp"

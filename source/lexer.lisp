@@ -432,3 +432,16 @@
                   (line-trailing-backslash-p line))))
       (concatenate 'string (subseq line 0 (1- (length line))) continuation)
       (concatenate 'string line (string #\newline) continuation)))
+
+(defun word-evaluates-alone-p (word)
+  "Return true if WORD alone is a keyword, a number or a bound variable."
+  (or (and (> (length word) 1) (char= (char word 0) #\:))
+      (multiple-value-bind (symbol found)
+          (find-symbol (string-upcase word) *package*)
+        (and found (boundp symbol)))
+      (and (lisp-number-text-p word)
+           (multiple-value-bind (object position)
+               (ignore-errors
+                 (let ((*read-eval* nil))
+                   (read-from-string word)))
+             (and (numberp object) (= position (length word)))))))

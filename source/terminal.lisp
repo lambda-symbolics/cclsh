@@ -179,39 +179,8 @@ in the calling thread and restore the exact prior mask after FUNCTION."
 
 (defun terminal-output-tty-p ()
   "True when terminal presentation is enabled and output is a terminal."
-  (and *presentation-enabled*
+  (and (presentation-enabled-p)
        (= 1 (external-call "isatty" :int 1 :int))))
-
-(defparameter *semantic-prompt-markers-enabled* t
-  "Emit OSC 133 prompt lifecycle markers on interactive terminal output.")
-
-(defvar *semantic-command-marker-active* nil
-  "True while an interactive command awaits its command-finished marker.")
-
-(defun terminal-semantic-marker (marker &optional (status 0))
-  "Return Clinedi's OSC 133 sequence for MARKER and STATUS."
-  (clinedi:semantic-prompt-marker-sequence marker :status status))
-
-
-(defun terminal-write-semantic-marker
-    (marker &optional (status 0) (stream *standard-output*)
-             (enabled-p (and *semantic-prompt-markers-enabled*
-                             (terminal-output-tty-p))))
-  "Write and flush one OSC 133 MARKER to STREAM when terminal output permits it."
-  (when enabled-p
-    (write-string (terminal-semantic-marker marker status) stream)
-    (force-output stream))
-  (values))
-
-(defun terminal-finish-semantic-command
-    (&optional (status 0) (stream *standard-output*)
-               (enabled-p (and *semantic-prompt-markers-enabled*
-                               (terminal-output-tty-p))))
-  "Emit the active command's OSC 133 completion marker exactly once."
-  (when *semantic-command-marker-active*
-    (terminal-write-semantic-marker ':command-finished status stream enabled-p)
-    (setf *semantic-command-marker-active* nil))
-  (values))
 
 (defun terminal--get-termios (pointer)
   "Fill POINTER with terminal attributes. Return success and errno."
@@ -415,35 +384,6 @@ in the calling thread and restore the exact prior mask after FUNCTION."
    group of a multi-stage job."
   (external-call "kill" :int (- process-group) :int +sigtstp+ :int)
   (values))
-
-;;; Presentation wrappers
-
-(defun terminal-colorize (text color &key bold)
-  "Colorize TEXT only for terminal presentation output."
-  (if (terminal-output-tty-p)
-      (ansi-colorize text color :bold bold)
-      text))
-
-(defun terminal-fresh-line ()
-  "Ensure the next output starts at column 0 of a fresh line. On a
-   terminal this uses the fish trick: print a reverse video return
-   marker followed by a line of spaces and a carriage return. When the
-   previous output ended mid-line the spaces wrap, leaving the marker
-   visible; at column 0 the next write simply overwrites it. Off
-   terminals this falls back to FRESH-LINE."
-  (if (terminal-output-tty-p)
-      (multiple-value-bind (rows columns)
-          (terminal-size)
-        (declare (ignore rows))
-        (write-string (ansi-reverse-video "⏎"))
-        (loop repeat (max 0 (- columns 2))
-              do (write-char #\space))
-        (write-char #\return)
-        (write-string (ansi-clear-line-right))
-        (force-output))
-      (fresh-line))
-  (values))
-
 ;;; Session terminal identity
 
 (defun terminal-name ()

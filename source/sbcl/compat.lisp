@@ -4,7 +4,7 @@
 ;;; process and synchronization interface.  Keep that vocabulary behind this
 ;;; package so the shell itself remains implementation-neutral.
 
-(defpackage #:ccl
+(defpackage #:cclsh.ccl
   (:use #:cl)
   (:export #:run-program
            #:external-process-status
@@ -42,7 +42,7 @@
            #:source-note-start-pos
            #:record-source-file))
 
-(in-package #:ccl)
+(in-package #:cclsh.ccl)
 
 (require :sb-posix)
 

@@ -70,9 +70,46 @@ Pipelines, sequencing and redirection are Lisp forms rather than sh operators:
 (capture (git "rev-parse" "--short" "HEAD"))
 #+end_src
 
-The same helpers are available to CCL programs after loading the =cclsh=
-system. Commands can also be defined in Lisp with =defcommand= and used from
-both command mode and Lisp.
+* Use CCLSH as a library
+
+Put the checkout where ASDF can find it. Add ="cclsh"= to the
+=:depends-on= list in your system, or run =(ql:quickload :cclsh)= at the
+REPL. You can use the library on CCL and SBCL without checking out the
+line editor or the other shell dependencies. For the interactive shell
+and command-line syntax, load ="cclsh/shell"= or run the executable.
+
+#+begin_src lisp
+(defpackage #:reports
+  (:use #:cl)
+  (:import-from #:cclsh #:cmd #:seq #:pipe #:capture #:all #:any
+                #:run #:glob #:defcommand))
+(in-package #:reports)
+
+(defun tracked-files (directory)
+  (capture (git "-C" directory ls-files) (sort)))
+
+(defcommand print-files (&rest files)
+  (dolist (file files) (write-line file)))
+
+(cmd git status)
+(seq (git diff --stat) (git status --short))
+(pipe (print-files (glob "source/*.lisp")) (sort) (to "files.txt"))
+#+end_src
+
+Use strings for exact spelling. Unbound symbols like =ls-files= become
+lowercase words. You can pass lexical variables and Lisp expressions as
+arguments. In command forms, strings count as single arguments and lists
+supply separate arguments. Use =glob= to expand wildcards.
+
+- For a program name you compute at runtime, call =(run program arg)=.
+  Use =(apply #'run program args)= for a list of arguments.
+- Run commands in order with =seq=. To stop at the first failure, use
+  =all=. To stop at the first success, use =any=.
+- Connect commands with =pipe=. With =capture= you get two values:
+  the output without trailing newlines and the exit status of the last stage.
+
+The other command forms return the exit status directly. Catch
+=cclsh:command-not-found-error= if the program might be missing.
 
 * Highlights
 

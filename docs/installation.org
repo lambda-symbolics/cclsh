@@ -230,7 +230,7 @@ scripts/check
 
 #+begin_src lisp
 (require :asdf)
-(asdf:load-system "cclsh")
+(asdf:load-system "cclsh/shell")
 (cclsh:main)
 #+end_src
 

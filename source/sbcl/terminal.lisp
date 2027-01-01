@@ -56,10 +56,32 @@
   "Return the current libc errno value."
   (cffi-sys::get-errno))
 
+(cffi:defcfun ("pthread_sigmask" terminal--sigmask) :int
+  (how :int) (set :pointer) (old-set :pointer))
+
+(defconstant +terminal-sig-block+ #+linux 0 #-linux 1)
+(defconstant +terminal-sig-setmask+ #+linux 2 #-linux 3)
+
 (defun terminal--call-with-sigttou-safe (process-group function)
-  "Call FUNCTION while the shell's terminal signal policy is active."
-  (declare (ignore process-group))
-  (funcall function))
+  "Block SIGTTOU in the calling thread during a terminal operation.
+Restore the original mask before returning to the Lisp program."
+  (when *terminal-control-signals-active*
+    (return-from terminal--call-with-sigttou-safe (funcall function)))
+  (flet ((check (result operation)
+           (unless (zerop result)
+             (error 'terminal-control-error :operation operation
+                    :process-group process-group
+                    :code (if (minusp result) (terminal--errno) result)))))
+    (cffi:with-foreign-objects ((mask :uint64 (/ +process-spawn-sigset-storage+ 8))
+                                (saved :uint64 (/ +process-spawn-sigset-storage+ 8)))
+      (check (process--sigemptyset mask) "initialize signal mask for")
+      (check (process--sigaddset mask +sigttou+) "prepare SIGTTOU mask for")
+      (sb-sys:without-interrupts
+        (check (terminal--sigmask +terminal-sig-block+ mask saved)
+               "block SIGTTOU for")
+        (unwind-protect (funcall function)
+          (check (terminal--sigmask +terminal-sig-setmask+ saved (cffi:null-pointer))
+                 "restore signal mask for"))))))
 
 (defun terminal-tty-p ()
   "True when standard input is an interactive terminal."
@@ -67,34 +89,7 @@
 
 (defun terminal-output-tty-p ()
   "True when presentation output is an interactive terminal."
-  (and *presentation-enabled* (= 1 (terminal--isatty *shell-output-fd*))))
-
-(defparameter *semantic-prompt-markers-enabled* t)
-(defvar *semantic-command-marker-active* nil)
-
-(defun terminal-semantic-marker (marker &optional (status 0))
-  "Return Clinedi's OSC 133 sequence for MARKER and STATUS."
-  (clinedi:semantic-prompt-marker-sequence marker :status status))
-
-(defun terminal-write-semantic-marker
-    (marker &optional (status 0) (stream *standard-output*)
-             (enabled-p (and *semantic-prompt-markers-enabled*
-                             (terminal-output-tty-p))))
-  "Write one prompt lifecycle marker when terminal output permits it."
-  (when enabled-p
-    (write-string (terminal-semantic-marker marker status) stream)
-    (force-output stream))
-  (values))
-
-(defun terminal-finish-semantic-command
-    (&optional (status 0) (stream *standard-output*)
-               (enabled-p (and *semantic-prompt-markers-enabled*
-                               (terminal-output-tty-p))))
-  "Emit the active command's completion marker once."
-  (when *semantic-command-marker-active*
-    (terminal-write-semantic-marker ':command-finished status stream enabled-p)
-    (setf *semantic-command-marker-active* nil))
-  (values))
+  (and (presentation-enabled-p) (= 1 (terminal--isatty *shell-output-fd*))))
 
 (defun terminal--get-termios ()
   "Return a fresh SB-POSIX termios object, or NIL outside a terminal."
@@ -118,12 +113,15 @@
 
 (defun terminal--set-termios (attributes)
   "Apply ATTRIBUTES immediately. Return success and errno."
-  (handler-case
-      (progn
-        (sb-posix:tcsetattr *shell-input-fd* sb-posix:tcsanow attributes)
-        (values t 0))
-    (sb-posix:syscall-error (condition)
-      (values nil (sb-posix:syscall-errno condition)))))
+  (terminal--call-with-sigttou-safe
+   (sb-posix:getpgrp)
+   (lambda ()
+     (handler-case
+         (progn
+           (sb-posix:tcsetattr *shell-input-fd* sb-posix:tcsanow attributes)
+           (values t 0))
+       (sb-posix:syscall-error (condition)
+         (values nil (sb-posix:syscall-errno condition)))))))
 
 (defun terminal-raw ()
   "Switch the terminal to unbuffered, non-echoing input mode."
@@ -248,23 +246,6 @@ through a stale pointer (it overwrote HOME and PATH in the environment)."
 (defun process-group-stop (process-group)
   "Send SIGTSTP to every process in PROCESS-GROUP."
   (terminal--kill (- process-group) +sigtstp+)
-  (values))
-
-(defun terminal-colorize (text color &key bold)
-  "Colorize TEXT only when output is a terminal."
-  (if (terminal-output-tty-p) (ansi-colorize text color :bold bold) text))
-
-(defun terminal-fresh-line ()
-  "Ensure the next output begins on a new terminal line."
-  (if (terminal-output-tty-p)
-      (multiple-value-bind (rows columns) (terminal-size)
-        (declare (ignore rows))
-        (write-string (ansi-reverse-video "⏎"))
-        (loop repeat (max 0 (- columns 2)) do (write-char #\space))
-        (write-char #\return)
-        (write-string (ansi-clear-line-right))
-        (force-output))
-      (fresh-line))
   (values))
 
 ;;; Session terminal identity

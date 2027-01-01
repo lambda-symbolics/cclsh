@@ -1,0 +1,31 @@
+(defpackage #:cclsh-tests
+  (:use #:cl)
+  (:import-from #:cclsh #:cmd #:seq #:all #:any #:run #:pipe #:capture #:defcommand)
+  (:export #:check-library))
+
+(in-package #:cclsh-tests)
+
+(defcommand emit-words (&rest words)
+  (dolist (word words) (write-line word))
+  7)
+
+(defun check-library ()
+  "Test compiled calls from a package other than the one that defines the commands."
+  (let ((*package* (find-package :cl-user))
+        (words '("one two" "$HOME" "*.lisp"))
+        (seen nil))
+    (multiple-value-bind (text status)
+        (capture (emit-words words) (cat))
+      (assert (string= text (format nil "~{~a~^~%~}" words)))
+      (assert (zerop status)))
+    (assert (zerop (pipe (printf "%s" "one two")
+                         (:lisp (setf seen (read-line)) 0))))
+    (assert (string= seen "one two"))
+    (assert (= 7 (seq (true) (emit-words))))
+    (assert (= 7 (all (emit-words) (:lisp (error "ran after failure")))))
+    (assert (zerop (any (emit-words) (true) (:lisp (error "ran after success")))))
+    (assert (= 7 (run 'emit-words)))
+    (assert (= 7 (cmd emit-words) cclsh:*last-status*))
+    (assert (handler-case (cmd cclsh-missing-program)
+              (cclsh:command-not-found-error (condition)
+                (string= "cclsh-missing-program" (cclsh:command-not-found-name condition)))))))

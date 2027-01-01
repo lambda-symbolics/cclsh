@@ -27,13 +27,8 @@
 (defvar *path-cache-source* nil
   "The cache key for *PATH-CACHE*. Includes the working directory if PATH has relative entries.")
 
-(defvar *path-command-names* nil
-  "Cached sorted string index of executable names found in PATH, for
-   prefix completion.")
-
-(defvar *path-command-names-source* nil
-  "The cache key for *PATH-COMMAND-NAMES*. Includes the working directory if PATH has relative entries.")
-
+(defvar *path-refresh-hook* nil
+  "An optional function of the PATH cache key, name and current path.")
 
 ;;; Conditions
 
@@ -1267,24 +1262,14 @@ argument unchanged."
           cached
           (let ((found (path--search-uncached name path (and (consp source) (cdr source)))))
             (setf (gethash name *path-cache*) found)
-            (when (and refresh (equal source *path-command-names-source*))
-              (cond (found (path-command-names-note name))
-                    (cached (setf *path-command-names* nil))))
+            (when (and refresh *path-refresh-hook* (or found cached))
+              (funcall *path-refresh-hook* source name found))
             found)))))
 
 
 ;;; Resolution
 
-(defun path-command-names-note (name)
-  "Record NAME in the completion name index after a fresh PATH hit."
-  (when *path-command-names*
-    (multiple-value-bind (start end)
-        (structlisp:sorted-string-index-equal-range *path-command-names* name)
-      (when (= start end)
-        (structlisp:sorted-string-index-insert *path-command-names* name))))
-  (values))
-
-(defun command-resolve (word &key refresh-path)
+(defun command-resolve (word &key refresh-path (designator word))
   "Resolve WORD to a runnable command.
    Returns (values :builtin command), (values :external path) or
    (values :unknown nil). Words containing a slash bypass builtins and
@@ -1298,7 +1283,9 @@ argument unchanged."
                (values ':external path)
                (values ':unknown nil))))
         (t
-         (let ((symbol (find-symbol (string-upcase word) *package*)))
+         (let ((symbol (if (symbolp designator)
+                           designator
+                           (find-symbol (string-upcase word) *package*))))
            (if (and symbol
                     (boundp symbol)
                     (typep (symbol-value symbol) 'command))
@@ -1308,33 +1295,10 @@ argument unchanged."
                      (values ':external path)
                      (values ':unknown nil))))))))
 
-(defun word-evaluates-alone-p (word)
-  "True when WORD typed alone would evaluate as Lisp rather than fail
-   as an unknown command: it is a keyword or number literal, or names
-   a bound variable. Uses FIND-SYMBOL so probing never interns, and
-   its second value so the symbol NIL still counts as found."
-  (cond ((and (> (length word) 1)
-              (char= (char word 0) #\:))
-         t)
-        ((multiple-value-bind (symbol found)
-             (find-symbol (string-upcase word) *package*)
-           (and found (boundp symbol)))
-         t)
-        ((lisp-number-text-p word)
-         (multiple-value-bind (object position)
-             (ignore-errors
-               (let ((*read-eval* nil))
-                 (read-from-string word)))
-           (and position
-                (numberp object)
-                (= position (length word))
-                t)))
-        (t
-         nil)))
-
-(defun command-resolve-fresh (word)
-  "Resolve WORD and refresh stale PATH entries before execution."
-  (command-resolve word :refresh-path t))
+(defun command-resolve-fresh (word &optional (designator word))
+  "Resolve WORD and refresh stale PATH entries before execution.
+Use symbol designators directly so compiled calls work in any package."
+  (command-resolve word :refresh-path t :designator designator))
 
 
 ;;; Execution
